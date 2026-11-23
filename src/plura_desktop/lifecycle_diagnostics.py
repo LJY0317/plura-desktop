@@ -141,7 +141,7 @@ class UpdateLifecycleReceipt:
             self._record("reconciled")
 
 
-def latest_update_receipt(metadata: Path, profile: int) -> dict[str, str] | None:
+def latest_update_receipt(metadata: Path, profile: int) -> dict[str, str | int] | None:
     """Read only allowlisted *structural* fields from the newest update incident.
 
     Historical diagnostic artifacts may contain other data, so never forward
@@ -169,11 +169,18 @@ def latest_update_receipt(metadata: Path, profile: int) -> dict[str, str] | None
                 return None
             if phase is not None and phase not in _PHASES:
                 return None
-            return {
+            result: dict[str, str | int] = {
                 "operation": operation,
                 "outcome": outcome,
                 "phase": phase if phase in _PHASES else "complete",
             }
+            error_class = record.get("errorClass")
+            if isinstance(error_class, str) and error_class in _ERROR_TYPES | {"OtherError"}:
+                result["errorClass"] = error_class
+            error_number = record.get("errno")
+            if type(error_number) is int and 0 < error_number < 4096:
+                result["errno"] = error_number
+            return result
     except (OSError, ValueError, RuntimeError, TypeError, UnicodeError):
         return None
     return None

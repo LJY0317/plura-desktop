@@ -467,16 +467,30 @@ class Profile:
                 "after its next normal quit and launch."
             )
 
-    def diagnostics_status(self) -> None:
+    def diagnostics_status(self, *, json_output: bool = False) -> None:
         manifest = self.load()
         enabled = self.tool_lifecycle_diagnostics_enabled(manifest)
         supported = self.platform.tool_lifecycle_diagnostic_rust_log() is not None
+        selector = self.platform.selector_health(self.layout)
+        runtime = self.platform.managed_runtime_health(self.layout)
+        update = latest_update_receipt(self.meta, self.index)
+        if json_output:
+            print(json.dumps({
+                "contractVersion": 2,
+                "profileIndex": self.index,
+                "running": bool(self.running()),
+                "toolLifecycleSupported": supported,
+                "toolLifecycleEnabled": enabled,
+                "selectorIntegrity": selector,
+                "managedRuntimeIntegrity": runtime,
+                "latestLifecycleIncident": update,
+            }, indent=2, sort_keys=True))
+            return
         print(f"Profile {self.index} native diagnostics supported: {'yes' if supported else 'no'}")
         print(f"Profile {self.index} tool-lifecycle diagnostics: {'enabled' if enabled else 'disabled'}")
         print("Mode: narrow event logging only; no polling, screenshots, profile DB reads, or background sampler.")
-        print("Selector integrity:", self.platform.selector_health(self.layout))
-        print("Managed runtime integrity:", self.platform.managed_runtime_health(self.layout))
-        update = latest_update_receipt(self.meta, self.index)
+        print("Selector integrity:", selector)
+        print("Managed runtime integrity:", runtime)
         if update is None:
             print("Latest update incident: none or unavailable")
         else:

@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in {"diagnostics-on", "diagnostics-off"}:
             profile.set_tool_lifecycle_diagnostics(args.command == "diagnostics-on")
         elif args.command == "diagnostics-status":
-            profile.diagnostics_status()
+            profile.diagnostics_status(json_output=args.json)
         elif args.command == "launch":
             launch_error_layout = profile.layout
             launch_target(platform, profile.identifier)

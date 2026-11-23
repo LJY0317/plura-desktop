@@ -347,7 +347,7 @@ plura-desktop diagnostics-off --profile 2
 
 The trace setting is stored in the profile manifest and takes effect on the next normal launch. It never accepts arbitrary log filters from the manifest.
 
-`diagnostics-status` also summarizes the latest retained permission resume: whether the request explicitly supplied permissions, whether forwarding changed their classifications, and what Native reported. This is diagnostic evidence, not a test of effective execution permissions. Missing or truncated evidence is labeled; identifiers and custom permission names are never displayed.
+Use `plura-desktop diagnostics-status --profile 2 --json` for the running state, integrity checks and latest launch or update incident. The incident includes a failure phase and, when available, the error class and OS error number.
 
 The packaged `plura-desktop-diagnose` command is **explicitly macOS-specific** because it consumes the currently documented/observed macOS Desktop log boundary. It is on-demand and read-only. It may query only the allowlisted structural targets in `CODEX_HOME/logs_2.sqlite`; it never opens authentication/profile/state databases or emits prompts, results, private MCP names, raw conversation/thread IDs, or private paths.
 

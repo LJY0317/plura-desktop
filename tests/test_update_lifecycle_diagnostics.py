@@ -196,6 +196,21 @@ class FakeProfileUpdateReceipts(unittest.TestCase):
         self.assertIn("none or unavailable", output.getvalue())
         self.assertNotIn(forbidden, output.getvalue())
 
+    def test_diagnostics_json_reports_latest_launch_phase_and_errno(self) -> None:
+        with patch("plura_desktop.manager._target", side_effect=OSError(13, "private path")):
+            with self.assertRaises(OSError):
+                launch_target(self.platform, self.profile.identifier)
+        with redirect_stdout(io.StringIO()) as output:
+            self.profile.diagnostics_status(json_output=True)
+        status = json.loads(output.getvalue())
+        self.assertEqual(2, status["profileIndex"])
+        self.assertFalse(status["running"])
+        self.assertEqual({
+            "operation": "launch_target", "outcome": "failed", "phase": "target_lookup",
+            "errorClass": "PermissionError", "errno": 13,
+        }, status["latestLifecycleIncident"])
+        self.assertNotIn("private path", output.getvalue())
+
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS selector bundle integration")
 class MacSelectorIntegrityTests(unittest.TestCase):
