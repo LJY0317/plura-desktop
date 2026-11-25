@@ -20,6 +20,55 @@ from plura_desktop.diagnostic_artifacts import read_diagnostic_artifacts, write_
 
 
 class ProfileDiagnosticTests(unittest.TestCase):
+    def test_home_scope_failure_only_reports_latest_same_window_context(self):
+        def event(second, body, level="info"):
+            return f"2026-11-25T06:56:{second:02d}Z {level} [electron-message-handler] {body}"
+
+        def route(second, path, window=1):
+            return event(second, "IAB_LIFECYCLE received browser sidebar owner sync "
+                         f"originWebContentsId={window} ownerRoutePath={path}")
+
+        def failure(second, window=1, scope="AppRoutes"):
+            return event(second, f'error boundary errorMessage="Missing scope instance" '
+                         f'name={scope} rendererWebContentsId={window} secret=private-value', "error")
+
+        before = [
+            route(0, "/local/private-thread"),
+            route(1, "/"),
+            event(2, "chatgpt_pubsub_transport_opened rendererWebContentsId=1"),
+            failure(3, window=2),
+            failure(4, scope="OtherBoundary"),
+        ]
+        self.assertNotIn("homeScopeFailure", module.summarize_lines(before))
+        after = [
+            failure(5),
+            route(6, "/"),
+            event(7, "chatgpt_conversation_updates_subscription_mounted rendererWebContentsId=1"),
+            failure(8),
+            event(9, "chatgpt_conversation_updates_subscription_unmounted rendererWebContentsId=1"),
+            event(10, "chatgpt_pubsub_transport_closed rendererWebContentsId=2"),
+            event(11, "chatgpt_pubsub_transport_closed rendererWebContentsId=1"),
+            event(12, "chatgpt_pubsub_transport_opened rendererWebContentsId=1"),
+            route(13, "/"),
+            event(14, "chatgpt_conversation_updates_subscription_mounted rendererWebContentsId=1"),
+            event(15, "chatgpt_pubsub_transport_closed rendererWebContentsId=1"),
+        ]
+        self.assertEqual(module.summarize_lines(before + after)["homeScopeFailure"], {
+            "count": 2,
+            "latest": {
+                "at": "2026-11-25T06:56:08Z",
+                "homeLastSeenAt": "2026-11-25T06:56:06Z",
+                "previousRoute": "local",
+                "transportOpenedAt": "2026-11-25T06:56:02Z",
+                "subscriptionMountedAt": "2026-11-25T06:56:07Z",
+                "nextSubscriptionUnmountedAt": "2026-11-25T06:56:09Z",
+                "transportClosedAfterFailureAt": "2026-11-25T06:56:11Z",
+                "transportOpenedAfterFailureAt": "2026-11-25T06:56:12Z",
+                "nextHomeSeenAt": "2026-11-25T06:56:13Z",
+                "nextSubscriptionMountedAt": "2026-11-25T06:56:14Z",
+            },
+        })
+
     def test_status_artifact_reader_is_bounded_and_refuses_symlinks(self):
         with tempfile.TemporaryDirectory() as root:
             metadata = self._install_artifact_fixture(Path(root))

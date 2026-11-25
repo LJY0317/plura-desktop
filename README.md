@@ -357,6 +357,8 @@ By default the deeper diagnostic writes nothing and prints only a sanitized summ
 plura-desktop-diagnose --profile 2 --minutes 60 --json
 ```
 
+If the official app reports a missing renderer scope on Home, the command includes a `homeScopeFailure` summary with the count and timing of the latest failure. It uses the existing app log to correlate the last route, transport and subscription events and the next Home visit, when observed. Runs without a matching failure omit this section. The official app log does not expose the selected Home card or its composer state.
+
 When persistent evidence is explicitly useful, `--write-artifact` stores the same sanitized summary under the product-owned `diagnostics/profile-N/incidents/` namespace. Persistent artifacts are available only for managed profiles (`2..99`), are capped at **256 KiB per incident**, share a **32 MiB / 30-day budget across profile and runtime diagnostics**, and are removed with that profile's uninstall. Existing incident directories that are replaced, symlinked, or structurally unexpected cause the write/retention operation to fail closed.
 
 ```sh

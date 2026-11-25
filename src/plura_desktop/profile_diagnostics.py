@@ -546,6 +546,71 @@ def read_native_codex_thread_correlation(
     }
 
 
+class HomeScopeFailures:
+    """Keep one structural summary, and expose it only after a matching home failure."""
+
+    _EVENTS = {
+        "chatgpt_pubsub_transport_closed": "transportClosedAt",
+        "chatgpt_pubsub_transport_opened": "transportOpenedAt",
+        "chatgpt_conversation_updates_subscription_mounted": "subscriptionMountedAt",
+        "chatgpt_conversation_updates_subscription_unmounted": "subscriptionUnmountedAt",
+    }
+
+    def __init__(self) -> None:
+        self.windows: dict[int, dict] = defaultdict(dict)
+        self.count = 0
+        self.latest: dict | None = None
+        self._latest_window: int | None = None
+
+    def observe(self, line: str, at: str) -> None:
+        parts = line.split(" ", 3)
+        if len(parts) != 4 or parts[2] != "[electron-message-handler]":
+            return
+        body = parts[3]
+        event = body.partition(" ")[0]
+        route_event = body.startswith("IAB_LIFECYCLE received browser sidebar owner sync ")
+        failure = parts[1] == "error" and body.startswith("error boundary ")
+        lifecycle_key = self._EVENTS.get(event)
+        if not (route_event or failure or lifecycle_key):
+            return
+
+        window = parse_int(field(body, "originWebContentsId" if route_event else "rendererWebContentsId"))
+        if window is None:
+            return
+        state = self.windows[window]
+        latest = self.latest if self._latest_window == window else None
+
+        if route_event:
+            route = field(body, "ownerRoutePath")
+            if route is None:
+                return
+            kind = "home" if route == "/" else "local" if route.startswith("/local/") else "other"
+            if kind == "home":
+                if state.get("route") != "home":
+                    state["previousRoute"] = state.get("route")
+                state["homeLastSeenAt"] = at
+                if latest is not None:
+                    latest.setdefault("nextHomeSeenAt", at)
+            state["route"] = kind
+        elif lifecycle_key:
+            state[lifecycle_key] = at
+            if latest is not None:
+                if lifecycle_key == "subscriptionUnmountedAt":
+                    latest.setdefault("nextSubscriptionUnmountedAt", at)
+                elif lifecycle_key == "subscriptionMountedAt" and "nextHomeSeenAt" in latest:
+                    latest.setdefault("nextSubscriptionMountedAt", at)
+                elif lifecycle_key.startswith("transport") and "nextHomeSeenAt" not in latest:
+                    latest[lifecycle_key.removesuffix("At") + "AfterFailureAt"] = at
+        elif (
+            state.get("route") == "home"
+            and field(body, "name") == "AppRoutes"
+            and field(body, "errorMessage") == "Missing scope instance"
+        ):
+            self.count += 1
+            self._latest_window = window
+            self.latest = {"at": at, **{key: value for key, value in state.items() if key != "route"}}
+
+
 def summarize_lines(lines: list[str], cutoff: datetime | None = None) -> dict:
     account_lookup = Counter()
     runtime = {"checks": 0, "last": None}
@@ -584,6 +649,7 @@ def summarize_lines(lines: list[str], cutoff: datetime | None = None) -> dict:
     first_at = None
     last_at = None
     parsed_lines = 0
+    home_scope = HomeScopeFailures()
 
     for line in lines:
         at = timestamp(line)
@@ -593,6 +659,7 @@ def summarize_lines(lines: list[str], cutoff: datetime | None = None) -> dict:
         iso = at.isoformat().replace("+00:00", "Z")
         first_at = iso if first_at is None else first_at
         last_at = iso
+        home_scope.observe(line, iso)
 
         if "[chatgpt-account-lookup] completed" in line:
             result = field(line, "result") or "unknown"
@@ -748,6 +815,8 @@ def summarize_lines(lines: list[str], cutoff: datetime | None = None) -> dict:
         "localThreadResume": local_resume,
         "conversations": conversations,
         "conversationAccessRefetchOverlaps": access_refetch_overlaps,
+        **({"homeScopeFailure": {"count": home_scope.count, "latest": home_scope.latest}}
+           if home_scope.latest is not None else {}),
     }
 
 
@@ -875,6 +944,8 @@ def main(argv: list[str] | None = None) -> int:
     print("MCP last status:", output["mcpStartup"]["lastByServer"])
     print("Remote connections:", output["remoteConnections"])
     print("Local resume:", output["localThreadResume"])
+    if "homeScopeFailure" in output:
+        print("Home scope failure:", output["homeScopeFailure"])
     if output["conversationAccessRefetchOverlaps"]:
         print("Conversation access/refetch overlaps (correlation only, not proof of cause):")
         for item in output["conversationAccessRefetchOverlaps"]:
