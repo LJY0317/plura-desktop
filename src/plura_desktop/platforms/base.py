@@ -73,6 +73,12 @@ class DesktopPlatform(ABC):
         raise NotImplementedError
 
 
+    def default_process_executable(self) -> Path:
+        return self.resolve_executable()
+
+    def runtime_in_use(self, layout: ProfileLayout) -> bool:
+        return bool(self.running(layout))
+
     def desktop_launch_spec(
         self, executable: Path, *, layout: ProfileLayout | None,
         rust_log: str | None = None,

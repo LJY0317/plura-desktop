@@ -15,7 +15,7 @@ import subprocess
 import sys
 import uuid
 
-from ..domain import ProfileLayout
+from ..domain import DEFAULT_MANAGED_PROFILE_INDEX, ProfileLayout, validate_profile_index
 from ..version import __version__
 from .base import DesktopPlatform, DesktopLaunch, STABLE_FROZEN_RUNTIME_ENV
 from .macos_volume import volume_uuid
@@ -355,7 +355,7 @@ class MacOSPlatform(DesktopPlatform):
         if runtime_root.exists():
             if self._is_linklike(runtime_root) or not runtime_root.is_dir() or not self.is_owned(runtime_root):
                 raise RuntimeError(f"Managed runtime is unsafe or replaced: {runtime_root}")
-            if profile_running:
+            if profile_running or self.runtime_in_use(layout):
                 raise RuntimeError(
                     f"Quit {layout.display_name} before refreshing its signed ChatGPT runtime."
                 )
@@ -390,6 +390,7 @@ class MacOSPlatform(DesktopPlatform):
             if self._core_stats(executable) != source_stats:
                 raise RuntimeError("Official ChatGPT changed during profile refresh. Reopen the profile after the update.")
             if runtime_root.exists():
+                self._require_idle_runtime(layout)
                 self._exchange_paths(runtime_root, temporary_root)
             else:
                 temporary_root.rename(runtime_root)
@@ -425,6 +426,7 @@ class MacOSPlatform(DesktopPlatform):
         if self._is_linklike(runtime_root) or not runtime_root.is_dir() or not self.is_owned(runtime_root):
             raise RuntimeError(f"Managed runtime is unsafe or replaced; preserving: {runtime_root}")
         self.ensure_no_mounts(runtime_root)
+        self._require_idle_runtime(layout)
         shutil.rmtree(runtime_root)
         runtime_parent = runtime_root.parent
         try:
@@ -615,17 +617,18 @@ class MacOSPlatform(DesktopPlatform):
                 home = Path(os.fsdecode(value))
         return paths, home
 
-    def _desktop_pids(self, executable: Path, user_data: Path | None = None,
-                      codex_home: Path | None = None) -> list[int]:
+    def _desktop_processes(self, executables: list[Path], user_data: Path | None = None,
+                           codex_home: Path | None = None) -> dict[int, Path]:
         try:
             rows = subprocess.check_output(["ps", "-xww", "-o", "pid=,comm="], text=True)
         except (OSError, subprocess.SubprocessError) as error:
             raise RuntimeError("Unable to inspect running ChatGPT applications") from error
-        expected = {str(executable), str(executable.resolve())}
-        matches = []
+        expected = {str(path): exe for exe in executables for path in (exe, exe.resolve())}
+        matches = {}
         for row in rows.splitlines():
             pid, command = row.strip().split(None, 1)
-            if command not in expected:
+            executable = expected.get(command)
+            if executable is None:
                 continue
             if user_data is not None:
                 settings = self._desktop_settings(int(pid), executable)
@@ -639,8 +642,19 @@ class MacOSPlatform(DesktopPlatform):
                     continue
                 if (not paths and not default) or any(path.resolve() != user_data.resolve() for path in paths):
                     continue
-            matches.append(int(pid))
+            matches[int(pid)] = executable
         return matches
+
+    def _desktop_pids(self, executable: Path, user_data: Path | None = None,
+                      codex_home: Path | None = None) -> list[int]:
+        return list(self._desktop_processes([executable], user_data, codex_home))
+
+    def runtime_in_use(self, layout: ProfileLayout) -> bool:
+        return bool(self._desktop_pids(self._profile_runtime_executable(layout)))
+
+    def _require_idle_runtime(self, layout: ProfileLayout) -> None:
+        if self.runtime_in_use(layout):
+            raise RuntimeError(f"Quit all apps using the {layout.display_name} runtime first.")
 
     def running(self, layout: ProfileLayout) -> list[int]:
         return self._desktop_pids(self._profile_runtime_executable(layout), layout.user_data, layout.codex_home)
@@ -648,8 +662,30 @@ class MacOSPlatform(DesktopPlatform):
     def default_user_data(self) -> Path:
         return self.home / "Library/Application Support/Codex"
 
+    def _default_processes(self) -> dict[int, Path]:
+        # Finder can open a signed runtime directly with the default profile.
+        candidates = [self.app_override or DEFAULT_EXECUTABLE]
+        parent = self._profile_runtime_root(self.layout(DEFAULT_MANAGED_PROFILE_INDEX)).parent
+        for root in parent.glob("profile-[0-9]*"):
+            try:
+                layout = self.layout(validate_profile_index(int(root.name.removeprefix("profile-"))))
+            except ValueError:
+                continue
+            if root != self._profile_runtime_root(layout) or not self._load_runtime_marker(layout):
+                continue
+            exe = self._profile_runtime_executable(layout)
+            if exe.resolve() == parent.resolve() / exe.relative_to(parent):
+                candidates.append(exe)
+        return self._desktop_processes(candidates, self.default_user_data())
+
     def running_default(self) -> list[int]:
-        return self._desktop_pids(self.app_override or DEFAULT_EXECUTABLE, self.default_user_data())
+        return list(self._default_processes())
+
+    def default_process_executable(self) -> Path:
+        processes = self._default_processes()
+        if len(processes) != 1:
+            raise RuntimeError("Default desktop process is missing or ambiguous")
+        return next(iter(processes.values()))
 
     def desktop_process_id(self, executable: Path, *,
                            user_data: Path | None = None, codex_home: Path | None = None) -> int | None:

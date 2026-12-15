@@ -19,6 +19,11 @@ v1 routed app-server integrations are no longer supported. Profile data is prese
 
 [한국어 문서](docs/README.ko.md)
 
+On macOS, pin the original ChatGPT app in Applications and the ChatGPT Profile 2
+launcher in your home Applications folder. Open additional profiles through their
+launchers. A running window may have a separate Dock icon. Pinning the runtime
+copy can open the default profile because it omits the launcher's profile settings.
+
 ## Quick start
 
 For current platform coverage, see [Platform support and verification](#platform-support-and-verification).

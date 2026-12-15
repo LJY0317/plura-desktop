@@ -286,7 +286,7 @@ class SafetyTests(unittest.TestCase):
         self.profile.install()
         self.platform.running_pids = [123]
         self.profile.refresh()
-        with self.assertRaisesRegex(RuntimeError, "Quit ChatGPT Profile 2 first"):
+        with self.assertRaisesRegex(RuntimeError, "Quit all apps using the ChatGPT Profile 2 runtime first"):
             self.profile.uninstall(True)
         self.assertEqual(self.platform.running_pids, [123])
 
@@ -1011,6 +1011,21 @@ class PlatformContractTests(unittest.TestCase):
             platform, "_desktop_settings", side_effect=lambda pid, executable: settings[pid],
         ):
             self.assertEqual(platform.running_default(), [202])
+            root = platform._profile_runtime_root(managed)
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "runtime.json").write_text('{"version":1}')
+            settings[202] = ([managed.user_data], None)
+            settings[404] = ([], None)
+            self.assertEqual(platform.running_default(), [404])
+            self.assertEqual(platform.default_process_executable(), managed_executable)
+            self.assertFalse(platform.running(managed))
+            with self.assertRaisesRegex(RuntimeError, "Quit all apps"):
+                platform.remove_profile_runtime(managed)
+            self.assertTrue(root.exists())
+            settings[202] = ([], None)
+            with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+                platform.default_process_executable()
+            settings[404] = ([managed.user_data], managed.codex_home)
             self.assertEqual(platform.desktop_process_id(executable, user_data=platform.default_user_data()), 202)
             self.assertEqual(platform.running(managed), [404])
             self.assertEqual(platform.desktop_process_id(

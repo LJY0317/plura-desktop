@@ -625,9 +625,9 @@ class Profile:
     def uninstall(self, yes: bool = False) -> None:
         manifest = self._read_manifest()
         manifest = self._validate_v5(manifest, allow_incomplete=True)
-        if self.running():
+        if self.platform.runtime_in_use(self.layout):
             raise RuntimeError(
-                f"Quit {self.display_name} first. No processes will be terminated automatically."
+                f"Quit all apps using the {self.display_name} runtime first. No processes will be terminated automatically."
             )
         expected = {str(entry.path): entry for entry in self.layout.managed}
         targets = [
@@ -700,7 +700,7 @@ def _target(platform: DesktopPlatform, target_id: str) -> dict[str, Any]:
 
 def _target_executable(platform: DesktopPlatform, target: dict[str, Any]) -> Path:
     if target["id"] == "default":
-        return platform.resolve_executable()
+        return platform.default_process_executable()
     profile = Profile(index=target["profileIndex"], platform=platform)
     source = platform.resolve_executable(profile.load()["app_executable"])
     return platform.profile_process_executable(profile.layout, source)
