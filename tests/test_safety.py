@@ -22,7 +22,7 @@ sys.path.insert(0, str(SRC))
 
 from plura_desktop.domain import MANIFEST_SCHEMA
 from plura_desktop.manager import Profile, STABLE_FROZEN_RUNTIME_ENV, _frozen_runtime_executable, _target, launch_target, public_targets, quit_target, target_session
-from plura_desktop.platforms.base import DesktopPlatform
+from plura_desktop.platforms.base import DesktopPlatform, ProfileProcessState
 from plura_desktop.platforms.linux import LinuxPlatform
 from plura_desktop.platforms.macos import MacOSPlatform
 from plura_desktop.platforms.windows import WindowsPlatform
@@ -286,7 +286,7 @@ class SafetyTests(unittest.TestCase):
         self.profile.install()
         self.platform.running_pids = [123]
         self.profile.refresh()
-        with self.assertRaisesRegex(RuntimeError, "Quit all apps using the ChatGPT Profile 2 runtime first"):
+        with self.assertRaisesRegex(RuntimeError, "Quit all apps using the ChatGPT Profile 2 data or runtime first"):
             self.profile.uninstall(True)
         self.assertEqual(self.platform.running_pids, [123])
 
@@ -869,12 +869,12 @@ class PlatformContractTests(unittest.TestCase):
 
         executable.write_bytes(b"fixture-v2")
         (resources / "app.asar").write_bytes(b"asar-v2")
-        with patch.object(platform, "running", return_value=[123]):
+        with patch.object(platform, "profile_process_state", return_value=ProfileProcessState((123,), True, True)):
             with self.assertRaisesRegex(RuntimeError, "Quit ChatGPT Profile 2"):
                 profile.refresh()
         self.assertEqual(runtime_executable.read_bytes(), b"fixture-v1")
 
-        with patch.object(platform, "running", return_value=[]):
+        with patch.object(platform, "profile_process_state", return_value=ProfileProcessState((), False, False)), patch.object(platform, "runtime_in_use", return_value=False):
             profile.refresh()
         self.assertEqual(runtime_executable.read_bytes(), b"fixture-v2")
         self.assertEqual(
@@ -950,10 +950,10 @@ class PlatformContractTests(unittest.TestCase):
         executable.write_bytes(b"official-v2")
         (resources / "app.asar").write_bytes(b"asar-v2")
 
-        self.assertEqual(
-            platform.profile_process_executable(profile.layout, executable),
-            runtime_executable,
-        )
+        with patch.object(platform, "_desktop_processes", return_value={123: runtime_executable}), patch.object(
+            platform, "_desktop_settings", return_value=([profile.data], profile.codex),
+        ):
+            self.assertEqual(platform.target_process_identity(profile.layout), (runtime_executable, 123))
         with self.assertRaisesRegex(RuntimeError, "missing or stale"):
             platform.profile_executable(
                 profile.layout,
@@ -989,49 +989,90 @@ class PlatformContractTests(unittest.TestCase):
         self.assertNotIn("-SUAutomaticallyUpdate", command_without_sparkle)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS adapter integration test")
-    def test_macos_running_default_matches_finder_app_and_excludes_wrong_profile_and_helpers(self):
+    def test_macos_profile_identity_and_occupancy_are_independent(self):
         executable = self.home / "ChatGPT.app/Contents/MacOS/ChatGPT"
         platform = MacOSPlatform(home=self.home, app_override=executable)
         managed = platform.layout(2)
-        managed_executable = platform._profile_runtime_executable(managed)
-        rows = "\n".join((
-            f"101 {executable}",
-            f"202 {executable}",
-            f"303 {executable}",
-            f"404 {managed_executable}",
-            f"505 {executable} Helper",
-        ))
-        settings = {
-            101: ([], managed.codex_home),  # Official executable started from profile 2.
-            202: ([], None),  # Finder launch has no explicit profile arguments.
-            303: ([managed.user_data], None),
-            404: ([managed.user_data], managed.codex_home),
-        }
-        with patch("plura_desktop.platforms.macos.subprocess.check_output", return_value=rows), patch.object(
-            platform, "_desktop_settings", side_effect=lambda pid, executable: settings[pid],
-        ):
-            self.assertEqual(platform.running_default(), [202])
-            root = platform._profile_runtime_root(managed)
-            root.mkdir(parents=True, exist_ok=True)
-            (root / "runtime.json").write_text('{"version":1}')
-            settings[202] = ([managed.user_data], None)
-            settings[404] = ([], None)
-            self.assertEqual(platform.running_default(), [404])
-            self.assertEqual(platform.default_process_executable(), managed_executable)
-            self.assertFalse(platform.running(managed))
-            with self.assertRaisesRegex(RuntimeError, "Quit all apps"):
-                platform.remove_profile_runtime(managed)
-            self.assertTrue(root.exists())
-            settings[202] = ([], None)
-            with self.assertRaisesRegex(RuntimeError, "ambiguous"):
-                platform.default_process_executable()
-            settings[404] = ([managed.user_data], managed.codex_home)
-            self.assertEqual(platform.desktop_process_id(executable, user_data=platform.default_user_data()), 202)
-            self.assertEqual(platform.running(managed), [404])
-            self.assertEqual(platform.desktop_process_id(
-                managed_executable, user_data=managed.user_data, codex_home=managed.codex_home,
-            ), 404)
+        clone = platform._profile_runtime_executable(managed)
+        other = platform._profile_runtime_executable(platform.layout(3))
+        cases = (
+            ([(101, executable, ([], None)), (202, clone, ([managed.user_data], managed.codex_home))],
+             (202,), True, True, (clone, 202)),
+            ([(101, executable, ([managed.user_data], managed.codex_home))],
+             (101,), True, False, (executable, 101)),
+            ([(101, other, ([managed.user_data], managed.codex_home))],
+             (101,), True, False, (other, 101)),
+            ([(101, clone, ([], None))], (), False, True, None),
+            ([(101, executable, ([], managed.codex_home))], (), True, False, None),
+            ([(101, executable, ([managed.user_data], None))], (), True, False, None),
+            ([(101, executable, ([managed.user_data, platform.default_user_data()], managed.codex_home))],
+             (), True, False, None),
+            ([(101, executable, None)], (), True, False, None),
+            ([(101, executable, ([managed.user_data], managed.codex_home)),
+              (202, clone, ([managed.user_data], managed.codex_home))], (101, 202), True, True, None),
+            ([(101, executable, ([managed.user_data], managed.codex_home)),
+              (202, clone, ([], managed.codex_home))], (101,), True, True, None),
+        )
+        for processes, pids, data, runtime, identity in cases:
+            with self.subTest(processes=processes):
+                rows = "\n".join(f"{pid} {path}" for pid, path, _ in processes) + f"\n505 {executable} Helper"
+                settings = {pid: args for pid, _, args in processes}
+                with patch("plura_desktop.platforms.macos.subprocess.check_output", return_value=rows), patch.object(
+                    platform, "_desktop_settings", side_effect=lambda pid, path: settings[pid],
+                ):
+                    observed = platform.profile_process_state(managed)
+                    self.assertEqual(observed, ProfileProcessState(pids, data, runtime, identity))
+                    self.assertEqual(platform.profile_in_use(managed), data or runtime)
+                    self.assertEqual(platform.target_process_identity(managed), identity)
+                    if processes == cases[3][0]:
+                        self.assertEqual(platform.target_process_identity(None), (clone, 101))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS adapter integration test")
+    def test_macos_cross_bundle_profile_actions_and_removal_guard(self):
+        executable = self.home / "ChatGPT.app/Contents/MacOS/ChatGPT"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"fixture")
+        resources = executable.parents[1] / "Resources"
+        resources.mkdir()
+        (resources / "electron.icns").write_bytes(b"icon")
+        (resources / "app.asar").write_bytes(b"asar")
+        with (executable.parents[1] / "Info.plist").open("wb") as file:
+            plistlib.dump({"CFBundleIconFile": "electron.icns"}, file)
+        platform = MacOSPlatform(home=self.home, app_override=executable)
+        profile = Profile(index=2, platform=platform)
+        with patch.object(platform, "_desktop_processes", return_value={}):
+            profile.install()
+        sentinel = profile.codex / "login-sentinel"
+        sentinel.write_text("preserve")
+        clone = platform._profile_runtime_executable(profile.layout)
+        for processes, settings, expected in (
+            ({101: executable}, {101: ([profile.data], profile.codex)}, 101),
+            ({101: executable}, {101: ([], profile.codex)}, None),
+            ({101: clone}, {101: ([], None)}, None),
+            ({101: executable, 202: clone}, {101: ([profile.data], profile.codex), 202: ([], profile.codex)}, None),
+            ({101: executable, 202: clone}, {101: ([profile.data], profile.codex), 202: ([profile.data], profile.codex)}, None),
+        ):
+            with self.subTest(settings=settings), patch.object(platform, "_desktop_processes", return_value=processes), patch.object(
+                platform, "_desktop_settings", side_effect=lambda pid, path: settings[pid],
+            ), patch.object(platform, "request_desktop_activation") as activate, patch.object(
+                platform, "request_desktop_quit") as quit_, patch.object(platform, "pid_alive", return_value=False):
+                session = target_session(platform, profile.identifier)
+                self.assertEqual(session.get("desktopProcessID"), expected)
+                with self.assertRaisesRegex(RuntimeError, "Quit all apps"):
+                    profile.uninstall(yes=True)
+                self.assertEqual(sentinel.read_text(), "preserve")
+                if expected is None and session["state"] != "stopped":
+                    with self.assertRaises(RuntimeError):
+                        launch_target(platform, profile.identifier, activate=True)
+                    with self.assertRaises(RuntimeError):
+                        quit_target(platform, profile.identifier)
+                    activate.assert_not_called()
+                    quit_.assert_not_called()
+                elif expected is not None:
+                    launch_target(platform, profile.identifier, activate=True)
+                    quit_target(platform, profile.identifier, expected_desktop_pid=expected)
+                    activate.assert_called_once_with(executable, expected)
+                    quit_.assert_called_once_with(executable, expected)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux adapter integration test")
     def test_linux_adapter_installs_xdg_desktop_entry_with_owned_runtime(self):

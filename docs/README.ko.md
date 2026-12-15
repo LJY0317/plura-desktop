@@ -208,7 +208,7 @@ brew uninstall plura-desktop
 
 Linux는 XDG 환경 변수가 없으면 `~/.local/share`, `~/.config`, `~/.local/state`를 사용합니다.
 
-`PluraDesktop` metadata 내부의 역할도 고정합니다. `profile-N-install-manifest.json`은 ownership/provenance state, `control-runtime`은 refresh 가능한 설치 코드, `runtime-sessions`는 live runtime용 임시 claim/descriptor, macOS `runtime-apps/profile-N` 및 Windows/Linux `profile-N-runtime`은 재생성 가능한 derived runtime입니다. 선택적으로 저장하는 진단 증거는 `diagnostics/profile-N/incidents` 아래에만 두며 프로필·runtime 진단 전체 32MiB/30일, incident당 최대 256 KiB로 제한합니다. macOS 간편 installer를 사용한 경우 `distribution/cli-runtime`과 `bin`은 installer-owned standalone CLI runtime/launcher이며 full uninstall 도구가 managed profile 제거 후 함께 정리합니다. 별도 background cache/telemetry/rolling product log는 만들지 않습니다.
+`PluraDesktop` metadata 내부의 역할도 고정합니다. `profile-N-install-manifest.json`은 ownership/provenance state, `control-runtime`은 refresh 가능한 설치 코드, macOS `runtime-apps/profile-N` 및 Windows/Linux `profile-N-runtime`은 재생성 가능한 derived runtime입니다. 선택적으로 저장하는 진단 증거는 `diagnostics/profile-N/incidents` 아래에만 두며 프로필·runtime 진단 전체 32MiB/30일, incident당 최대 256 KiB로 제한합니다. macOS 간편 installer를 사용한 경우 `distribution/cli-runtime`과 `bin`은 installer-owned standalone CLI runtime/launcher이며 full uninstall 도구가 managed profile 제거 후 함께 정리합니다. 별도 background cache/telemetry/rolling product log는 만들지 않습니다.
 
 ## 플랫폼 검증
 
@@ -255,7 +255,9 @@ plura-desktop quit-target --target local.plura-desktop.profile2 --expected-deskt
 
 `contractVersion: 2`, `backendPolicy: "official-desktop-owned"`와 실제 앱의 `running`/`stopped` 상태를 제공합니다. 실행 요청 수락은 `launch-requested`이며 로그인·도구 준비 완료를 뜻하지 않습니다. PID를 확인할 수 있는 플랫폼에서는 `desktopProcessID`도 제공합니다. 정상 종료를 지원하지 않는 플랫폼에서는 강제 종료 대신 제한을 알립니다.
 
-**v1과 호환되지 않습니다.** 외부 app-server endpoint, engine override, Responses 중계, 모델 목록 콜백·catalog overlay, renderer CDP 기능과 옵션을 제거했습니다. 외부 연계 제품이 v2에 대응한 후 설치해야 합니다. 모델 공급자는 공식 앱의 설정으로 등록하며 Plura가 설정·계정을 대신 변경하지 않습니다. 이전 버전으로 실행 중인 프로필은 한 번 정상 종료하고, 업데이트 후 selector를 refresh합니다.
+모델 공급자는 공식 앱의 설정으로 등록하며 Plura가 설정·계정을 대신 변경하지 않습니다. Plura 갱신 전 관리 프로필을 정상 종료하고 갱신 후 selector를 refresh합니다.
+
+macOS에서는 실행 파일 위치와 별개로 두 데이터 경로를 확인해 프로필을 식별합니다. 설정이 충돌하거나 확인되지 않아 데이터 사용 가능성이 있으면 자동 실행·제거를 거부합니다. 활성화·정상 종료에는 유일하게 일치하는 PID와 실행 파일이 필요합니다. 관리 프로필 상태의 `profileDataInUse`와 `runtimeInUse`는 별도로 표시하며, 둘 중 하나라도 참이면 제거하지 않습니다.
 
 ## 진단
 

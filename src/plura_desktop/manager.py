@@ -325,7 +325,7 @@ class Profile:
         if changed or receipt.before["selector"] == "incomplete" or receipt.before["runtime"] == "incomplete":
             receipt.note_reconciliation()
         receipt.stage("managed_process_check")
-        running = bool(self.running())
+        running = self.platform.profile_in_use(self.layout)
         receipt.flag("managedProfileRunning", running)
         receipt.stage("runtime_prepare")
         previous_generation = self.platform.runtime_generation(self.layout)
@@ -400,7 +400,7 @@ class Profile:
         receipt.flag("selectorRepairNeeded", selector_broken)
         if changed or selector_broken:
             receipt.stage("managed_process_check")
-            running = bool(self.running())
+            running = self.platform.profile_in_use(self.layout)
             receipt.flag("managedProfileRunning", running)
             if running:
                 raise RuntimeError(
@@ -420,7 +420,7 @@ class Profile:
             self.layout,
             executable,
             source_fingerprint=manifest["official_baseline"],
-            profile_running=bool(self.running()),
+            profile_running=self.platform.profile_in_use(self.layout),
         )
         new_generation = self.platform.runtime_generation(self.layout)
         if new_generation is not None and previous_generation != new_generation:
@@ -543,13 +543,15 @@ class Profile:
         base["manifestSchema"] = manifest.get("schema")
         try:
             manifest = self._validate_v5(manifest, allow_incomplete=True)
-            running = self.running()
-            state = "running" if running else ("stopped" if manifest["ready"] else "incomplete")
+            observed = self.platform.profile_process_state(self.layout)
+            state = observed.state if observed.state != "stopped" or manifest["ready"] else "incomplete"
             return {
                 **base,
                 "state": state,
                 "ready": manifest["ready"],
-                "runningProcessCount": len(running),
+                "runningProcessCount": len(observed.pids),
+                "profileDataInUse": observed.data_in_use,
+                "runtimeInUse": observed.runtime_in_use,
                 "diagnosticsEnabled": self.tool_lifecycle_diagnostics_enabled(manifest),
             }
         except (OSError, RuntimeError, ValueError):
@@ -604,7 +606,6 @@ class Profile:
             self.meta / "plura-desktop",
             self.meta / "plura-desktop.cmd",
             self.meta / "control-runtime",
-            self.meta / "runtime-sessions",
         ):
             if not generated.exists():
                 continue
@@ -625,9 +626,9 @@ class Profile:
     def uninstall(self, yes: bool = False) -> None:
         manifest = self._read_manifest()
         manifest = self._validate_v5(manifest, allow_incomplete=True)
-        if self.platform.runtime_in_use(self.layout):
+        if self.platform.profile_in_use(self.layout):
             raise RuntimeError(
-                f"Quit all apps using the {self.display_name} runtime first. No processes will be terminated automatically."
+                f"Quit all apps using the {self.display_name} data or runtime first. No processes will be terminated automatically."
             )
         expected = {str(entry.path): entry for entry in self.layout.managed}
         targets = [
@@ -658,6 +659,8 @@ class Profile:
             return
 
         self._validate_v5(self._read_manifest(), allow_incomplete=True)
+        if self.platform.profile_in_use(self.layout):
+            raise RuntimeError("Profile data or runtime became occupied; removal refused")
         for entry in targets:
             self.platform.remove_managed(entry)
         self.platform.remove_profile_runtime(self.layout)
@@ -670,7 +673,7 @@ def _target_inventory(platform: DesktopPlatform, target_id: str | None = None) -
     targets = [{
         "id": "default", "displayName": "ChatGPT", "role": "default", "managed": False,
         "ownership": "official-desktop-profile", "backendPolicy": "official-desktop-owned",
-        "state": "running" if platform.running_default() else "stopped",
+        "state": platform.profile_process_state(None).state,
     }] if target_id in {None, "default"} else []
     metadata = platform.layout(DEFAULT_MANAGED_PROFILE_INDEX).metadata
     if target_id != "default" and metadata.is_dir() and not _is_linklike(metadata):
@@ -698,20 +701,11 @@ def _target(platform: DesktopPlatform, target_id: str) -> dict[str, Any]:
     return targets[0]
 
 
-def _target_executable(platform: DesktopPlatform, target: dict[str, Any]) -> Path:
+def _target_identity(platform: DesktopPlatform, target: dict[str, Any]) -> tuple[Path, int] | None:
     if target["id"] == "default":
-        return platform.default_process_executable()
+        return platform.target_process_identity(None)
     profile = Profile(index=target["profileIndex"], platform=platform)
-    source = platform.resolve_executable(profile.load()["app_executable"])
-    return platform.profile_process_executable(profile.layout, source)
-
-
-def _target_desktop_pid(platform: DesktopPlatform, target: dict[str, Any], executable: Path) -> int | None:
-    if target["id"] == "default":
-        return platform.desktop_process_id(executable, user_data=platform.default_user_data(),
-                                           codex_home=platform.default_codex_home())
-    layout = platform.layout(target["profileIndex"])
-    return platform.desktop_process_id(executable, user_data=layout.user_data, codex_home=layout.codex_home)
+    return platform.target_process_identity(profile.layout, profile.load()["app_executable"])
 
 
 def target_session(platform: DesktopPlatform, target_id: str) -> dict[str, Any]:
@@ -719,9 +713,9 @@ def target_session(platform: DesktopPlatform, target_id: str) -> dict[str, Any]:
     value = {"contractVersion": 2, "targetID": target_id, "state": target["state"],
              "backendPolicy": "official-desktop-owned"}
     if target["state"] == "running":
-        pid = _target_desktop_pid(platform, target, _target_executable(platform, target))
-        if pid is not None:
-            value["desktopProcessID"] = pid
+        identity = _target_identity(platform, target)
+        if identity is not None:
+            value["desktopProcessID"] = identity[1]
     return value
 
 
@@ -737,9 +731,11 @@ def launch_target(platform: DesktopPlatform, target_id: str, *, activate: bool =
                 pid = session.get("desktopProcessID")
                 if pid is None:
                     raise RuntimeError(f"Exact desktop process identity is unavailable for target: {target_id}")
-                executable = _target_executable(platform, target)
+                identity = _target_identity(platform, target)
+                if identity is None or identity[1] != pid:
+                    raise RuntimeError("Desktop process identity is ambiguous or changed")
                 phase = "desktop_activation"
-                platform.request_desktop_activation(executable, pid)
+                platform.request_desktop_activation(*identity)
             return session
         if target["state"] != "stopped":
             raise RuntimeError(f"Target state is invalid: {target_id}")
@@ -780,10 +776,10 @@ def quit_target(platform: DesktopPlatform, target_id: str, *,
         return session
     if not isinstance(pid, int) or pid <= 0:
         raise RuntimeError(f"Exact desktop process identity is unavailable for target: {target_id}")
-    executable = _target_executable(platform, target)
-    if _target_desktop_pid(platform, target, executable) != pid:
+    identity = _target_identity(platform, target)
+    if identity is None or identity[1] != pid:
         raise RuntimeError(f"Desktop process identity is ambiguous or changed for target: {target_id}")
-    platform.request_desktop_quit(executable, pid)
+    platform.request_desktop_quit(*identity)
     deadline = time.monotonic() + timeout
     while platform.pid_alive(pid) and time.monotonic() < deadline:
         time.sleep(0.1)

@@ -17,7 +17,7 @@ import uuid
 
 from ..domain import DEFAULT_MANAGED_PROFILE_INDEX, ProfileLayout, validate_profile_index
 from ..version import __version__
-from .base import DesktopPlatform, DesktopLaunch, STABLE_FROZEN_RUNTIME_ENV
+from .base import DesktopPlatform, DesktopLaunch, ProfileProcessState, STABLE_FROZEN_RUNTIME_ENV
 from .macos_volume import volume_uuid
 
 
@@ -412,12 +412,6 @@ class MacOSPlatform(DesktopPlatform):
             )
         return self._profile_runtime_executable(layout)
 
-    def profile_process_executable(self, layout: ProfileLayout, executable: Path) -> Path:
-        runtime_executable = self._profile_runtime_executable(layout)
-        if not runtime_executable.is_file():
-            raise RuntimeError(f"{layout.display_name} signed ChatGPT runtime is missing")
-        return runtime_executable
-
     def remove_profile_runtime(self, layout: ProfileLayout) -> None:
         runtime_root = self._profile_runtime_root(layout)
         if not runtime_root.exists():
@@ -606,91 +600,134 @@ class MacOSPlatform(DesktopPlatform):
         if Path(os.fsdecode(process_path)).resolve() != executable.resolve():
             return None  # Process exited or changed since enumeration.
         fields = payload.lstrip(b"\0").split(b"\0")
-        paths = [Path(os.fsdecode(arg.removeprefix(b"--user-data-dir=")))
-                 for arg in fields[:count] if arg.startswith(b"--user-data-dir=")]
+        if count < 1 or len(fields) < count:
+            return None
+        paths = []
+        arguments = iter(fields[1:count])
+        for arg in arguments:
+            if arg.startswith(b"--user-data-dir="):
+                paths.append(Path(os.fsdecode(arg.removeprefix(b"--user-data-dir="))))
+            elif arg == b"--user-data-dir":
+                value = next(arguments, None)
+                if not value or value.startswith(b"--"):
+                    return None
+                paths.append(Path(os.fsdecode(value)))
         home = None
         for field in fields[count:]:
             key, _, value = field.partition(b"=")
             if key == b"CODEX_ELECTRON_USER_DATA_PATH":
                 paths.append(Path(os.fsdecode(value)))
             elif key == b"CODEX_HOME":
-                home = Path(os.fsdecode(value))
+                value_path = Path(os.fsdecode(value))
+                if home is not None and home != value_path:
+                    return None
+                home = value_path
         return paths, home
 
-    def _desktop_processes(self, executables: list[Path], user_data: Path | None = None,
-                           codex_home: Path | None = None) -> dict[int, Path]:
+    def _desktop_processes(self, executable: Path | None = None) -> dict[int, Path]:
+        """Enumerate known Desktop executables, independently of their profile settings."""
         try:
             rows = subprocess.check_output(["ps", "-xww", "-o", "pid=,comm="], text=True)
         except (OSError, subprocess.SubprocessError) as error:
             raise RuntimeError("Unable to inspect running ChatGPT applications") from error
-        expected = {str(path): exe for exe in executables for path in (exe, exe.resolve())}
+        original = executable or self.app_override or DEFAULT_EXECUTABLE
+        expected = {str(path): original for path in (original, original.resolve())}
+        parent = self._profile_runtime_root(self.layout(DEFAULT_MANAGED_PROFILE_INDEX)).parent
+        roots = (parent, parent.resolve()) if executable is None else ()
         matches = {}
         for row in rows.splitlines():
             pid, command = row.strip().split(None, 1)
-            executable = expected.get(command)
-            if executable is None:
+            candidate = expected.get(command)
+            if candidate is None:
+                # A running clone remains a candidate even if its marker or directory
+                # disappeared. Only exact canonical runtime paths qualify, not helpers.
+                for root in roots:
+                    try:
+                        relative = Path(command).relative_to(root)
+                        index = validate_profile_index(int(relative.parts[0].removeprefix("profile-")))
+                    except (IndexError, ValueError):
+                        continue
+                    clone = self._profile_runtime_executable(self.layout(index))
+                    if relative == clone.relative_to(parent):
+                        candidate = clone
+                        break
+            if candidate is None:
                 continue
-            if user_data is not None:
-                settings = self._desktop_settings(int(pid), executable)
-                if settings is None:
-                    continue
-                paths, process_home = settings
-                default_home = self.default_codex_home()
-                expected_home = codex_home or default_home
-                default = user_data == self.default_user_data() and expected_home == default_home
-                if (process_home or default_home).resolve() != expected_home.resolve():
-                    continue
-                if (not paths and not default) or any(path.resolve() != user_data.resolve() for path in paths):
-                    continue
-            matches[int(pid)] = executable
+            matches[int(pid)] = candidate
         return matches
 
-    def _desktop_pids(self, executable: Path, user_data: Path | None = None,
-                      codex_home: Path | None = None) -> list[int]:
-        return list(self._desktop_processes([executable], user_data, codex_home))
+    def _profile_matches(self, processes: dict[int, Path], user_data: Path, codex_home: Path
+                         ) -> tuple[dict[int, Path], set[int]]:
+        """Exact matches authorize actions; any possible data use protects deletion."""
+        user_data, codex_home = user_data.resolve(), codex_home.resolve()
+        matches = {}
+        occupied = set()
+        for pid, executable in processes.items():
+            try:
+                settings = self._desktop_settings(int(pid), executable)
+            except OSError:
+                settings = None
+            if settings is None:
+                occupied.add(pid)
+                continue
+            paths, process_home = settings
+            paths = paths or [self.default_user_data()]
+            process_home = process_home if process_home is not None else self.default_codex_home()
+            # Relative paths cannot be attributed without the process's cwd.
+            if not all(path.is_absolute() for path in (*paths, process_home)):
+                occupied.add(pid)
+                continue
+            paths = [path.resolve() for path in paths]
+            process_home = process_home.resolve()
+            if any(value == target or target in value.parents or value in target.parents
+                   for value in (*paths, process_home) for target in (user_data, codex_home)):
+                occupied.add(pid)
+            if process_home == codex_home and all(path == user_data for path in paths):
+                matches[pid] = executable
+        return matches, occupied
 
     def runtime_in_use(self, layout: ProfileLayout) -> bool:
-        return bool(self._desktop_pids(self._profile_runtime_executable(layout)))
+        return bool(self._desktop_processes(self._profile_runtime_executable(layout)))
 
     def _require_idle_runtime(self, layout: ProfileLayout) -> None:
         if self.runtime_in_use(layout):
             raise RuntimeError(f"Quit all apps using the {layout.display_name} runtime first.")
 
     def running(self, layout: ProfileLayout) -> list[int]:
-        return self._desktop_pids(self._profile_runtime_executable(layout), layout.user_data, layout.codex_home)
+        return list(self.profile_process_state(layout).pids)
 
     def default_user_data(self) -> Path:
         return self.home / "Library/Application Support/Codex"
 
-    def _default_processes(self) -> dict[int, Path]:
-        # Finder can open a signed runtime directly with the default profile.
-        candidates = [self.app_override or DEFAULT_EXECUTABLE]
-        parent = self._profile_runtime_root(self.layout(DEFAULT_MANAGED_PROFILE_INDEX)).parent
-        for root in parent.glob("profile-[0-9]*"):
-            try:
-                layout = self.layout(validate_profile_index(int(root.name.removeprefix("profile-"))))
-            except ValueError:
-                continue
-            if root != self._profile_runtime_root(layout) or not self._load_runtime_marker(layout):
-                continue
-            exe = self._profile_runtime_executable(layout)
-            if exe.resolve() == parent.resolve() / exe.relative_to(parent):
-                candidates.append(exe)
-        return self._desktop_processes(candidates, self.default_user_data())
+    def profile_process_state(self, layout: ProfileLayout | None) -> ProfileProcessState:
+        processes = self._desktop_processes()
+        matches, occupied = self._profile_matches(
+            processes,
+            layout.user_data if layout else self.default_user_data(),
+            layout.codex_home if layout else self.default_codex_home(),
+        )
+        runtime_occupied = layout is not None and self._profile_runtime_executable(layout) in processes.values()
+        identity = None
+        if len(matches) == 1 and occupied == matches.keys():
+            pid, executable = next(iter(matches.items()))
+            identity = (executable, pid)
+        return ProfileProcessState(tuple(matches), bool(occupied), runtime_occupied, identity)
 
     def running_default(self) -> list[int]:
-        return list(self._default_processes())
+        return list(self.profile_process_state(None).pids)
 
-    def default_process_executable(self) -> Path:
-        processes = self._default_processes()
-        if len(processes) != 1:
-            raise RuntimeError("Default desktop process is missing or ambiguous")
-        return next(iter(processes.values()))
+    def target_process_identity(self, layout: ProfileLayout | None, recorded: str | None = None
+                                ) -> tuple[Path, int] | None:
+        # Use the observed executable, not the planned launch path or current source version.
+        return self.profile_process_state(layout).identity
 
     def desktop_process_id(self, executable: Path, *,
                            user_data: Path | None = None, codex_home: Path | None = None) -> int | None:
-        matches = self._desktop_pids(executable, user_data, codex_home)
-        return matches[0] if len(matches) == 1 else None
+        processes = self._desktop_processes(executable)
+        if user_data is None:
+            return next(iter(processes)) if len(processes) == 1 else None
+        matches, occupied = self._profile_matches(processes, user_data, codex_home or self.default_codex_home())
+        return next(iter(matches)) if len(matches) == 1 and occupied == matches.keys() else None
 
     def request_desktop_quit(self, executable: Path, desktop_pid: int) -> None:
         self._request_desktop_action(executable, desktop_pid, "quit", "app.terminate", "normal_quit_requested")

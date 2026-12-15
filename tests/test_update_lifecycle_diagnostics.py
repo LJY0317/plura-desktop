@@ -303,7 +303,7 @@ class MacSelectorIntegrityTests(unittest.TestCase):
     def test_cold_launch_refuses_to_repair_active_profile(self) -> None:
         info = self.profile.wrapper / "Contents/Info.plist"
         info.unlink()
-        with patch.object(self.platform, "running", return_value=[123]):
+        with patch.object(self.platform, "profile_in_use", return_value=True):
             with self.assertRaisesRegex(RuntimeError, "Quit ChatGPT Profile 2"):
                 self.profile.prepare_launch()
         self.assertFalse(info.exists())

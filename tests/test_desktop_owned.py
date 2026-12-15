@@ -36,7 +36,6 @@ class DesktopOwnedTests(unittest.TestCase):
             self.assertEqual(result["contractVersion"], 2)
             self.assertEqual(result["state"], "launch-requested")
             self.assertEqual(config.read_bytes(), before)
-            self.assertFalse((profile.meta / "runtime-sessions").exists())
             self.assertNotIn("endpoint", result)
 
     def test_existing_app_is_reused_without_claiming_native_readiness(self):

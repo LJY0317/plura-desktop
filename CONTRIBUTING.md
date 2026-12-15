@@ -17,7 +17,7 @@ Plura Desktop is the independent multi-profile runtime for ChatGPT Desktop in th
 - Keep diagnostics failure-triggered or explicitly on-demand, privacy-safe, structured, and bounded. Persistent diagnostic artifacts live only under `PluraDesktop/diagnostics/profile-N/incidents`, remain opt-in, and must preserve the repository's size/retention and fail-closed ownership checks.
 - Treat install, refresh, any future explicit migration, and uninstall as one ownership lifecycle. Persistent product-created resources need exact provenance and should support reviewable inspect/plan/apply/verify or equivalent dry-run semantics before destructive changes.
 - Unknown OS/app behavior should be marked unverified and fail clearly rather than be inferred from another OS.
-- Selector/runtime refresh may run while a profile is active because it does not mutate the authoritative running process or profile-state directories. Destructive state removal must still refuse a running profile.
+- Refresh must not replace an occupied derived executable. Destructive profile removal must refuse both occupied profile data and occupied derived executables, including ambiguous process settings.
 
 Menu-bar controllers, Tela, and other downstream tools are consumers of the versioned target/session contract. Plura Desktop must remain independently usable and must not absorb downstream UI, transport, credential, or lifecycle ownership.
 

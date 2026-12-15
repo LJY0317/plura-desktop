@@ -28,6 +28,20 @@ class DesktopLaunch:
     cwd: Path
 
 
+@dataclass(frozen=True)
+class ProfileProcessState:
+    """Observed profile data use, independent of occupancy of its derived executable."""
+
+    pids: tuple[int, ...]
+    data_in_use: bool
+    runtime_in_use: bool
+    identity: tuple[Path, int] | None = None
+
+    @property
+    def state(self) -> str:
+        return "running" if self.pids else ("invalid" if self.data_in_use else "stopped")
+
+
 class DesktopPlatform(ABC):
     platform_id: str
 
@@ -73,8 +87,23 @@ class DesktopPlatform(ABC):
         raise NotImplementedError
 
 
-    def default_process_executable(self) -> Path:
-        return self.resolve_executable()
+    def profile_process_state(self, layout: ProfileLayout | None) -> ProfileProcessState:
+        pids = tuple(self.running(layout) if layout is not None else self.running_default())
+        return ProfileProcessState(pids, bool(pids), bool(pids))
+
+    def profile_in_use(self, layout: ProfileLayout) -> bool:
+        state = self.profile_process_state(layout)
+        return state.data_in_use or state.runtime_in_use
+
+    def target_process_identity(self, layout: ProfileLayout | None, recorded: str | None = None
+                                ) -> tuple[Path, int] | None:
+        executable = self.resolve_executable(recorded)
+        pid = self.desktop_process_id(
+            executable,
+            user_data=layout.user_data if layout else self.default_user_data(),
+            codex_home=layout.codex_home if layout else self.default_codex_home(),
+        )
+        return (executable, pid) if pid is not None else None
 
     def runtime_in_use(self, layout: ProfileLayout) -> bool:
         return bool(self.running(layout))
@@ -166,16 +195,6 @@ class DesktopPlatform(ABC):
         *,
         source_fingerprint: dict[str, str],
     ) -> Path:
-        return executable
-
-    def profile_process_executable(self, layout: ProfileLayout, executable: Path) -> Path:
-        """Return the executable path used by an already-created managed profile runtime.
-
-        Unlike ``profile_executable`` this does not assert that a derived runtime still matches
-        the current official application. Lifecycle operations such as a normal quit must remain
-        able to identify an older managed process after the official app has updated underneath it.
-        Generic platforms launch the official executable directly, so the two paths are identical.
-        """
         return executable
 
     def remove_profile_runtime(self, layout: ProfileLayout) -> None:

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Plura Desktop keeps the official ChatGPT application immutable and treats downstream mobile/menu/bridge products as separate consumers of its public target/session contracts.
+        Plura Desktop keeps the official ChatGPT application immutable and treats downstream controllers as separate consumers of its public target/session contracts.
 
   - type: textarea
     id: problem
