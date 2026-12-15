@@ -6,6 +6,15 @@
 
 현재 공통 profile/domain lifecycle과 **macOS·Windows·Linux** 플랫폼 adapter로 구성됩니다. 공식/default ChatGPT 프로필은 이 프로젝트가 소유하지 않으며, managed profile은 Profile 2부터 시작합니다. 각 managed profile은 `CODEX_HOME`과 데스크톱 user-data를 분리합니다.
 
+macOS에서 다른 프로필 실행 중 원본 Dock 아이콘으로 창을 활성화할 수 없다면, 선택적으로 기본 프로필 바로가기를 만들 수 있습니다.
+
+```sh
+plura-desktop install-default-shortcut
+```
+
+`~/Applications/ChatGPT Profile 1.app`을 직접 Dock에 고정하세요. 기존 CLI로 기본 프로필의 데이터 경로와 정확한 PID를 확인해 실행하거나 활성화하며, 공식 앱·기본 프로필·Dock 설정은 변경하지 않습니다. 직접 실행 명령은 `plura-desktop launch-target --target default --activate`입니다. 식별이 모호하면 활성화를 거부합니다.
+설치된 CLI 또는 소스 CLI로 갱신 시 `plura-desktop refresh-default-shortcut`, 삭제 시 `plura-desktop uninstall-default-shortcut --yes`를 실행하세요. 별도 복제 런타임이나 프로필 manifest 없이 바로가기 소유권 기록만 관리합니다. 간편 설치의 갱신·전체 제거 도구는 이미 선택한 바로가기만 함께 관리합니다. 소스·패키지·Homebrew CLI를 제거하기 전 바로가기를 먼저 제거하세요.
+
 서로 다른 계정으로 순차 로그인 전환해 **같은 로컬 대화를 이어가는 경우**와, 프로필 1/A·프로필 2/B가 동시에 **같은 원본 대화를 공유하는 아직 미구현 기능**은 구분해야 합니다. 실제 사용 관찰, Work/Codex UI 유사성의 검증 한계, 모바일 Remote 및 안전한 공유 설계는 [프로필 연속성·공유 기준 기록](PROFILE_CONTINUITY_AND_THREAD_SHARING.ko.md)에 정리했습니다. 읽기 전용 로컬 저장소 분리 진단은 `scripts/diagnose_local_conversation_isolation.py`를 실행하면 됩니다.
 
 > [!IMPORTANT]

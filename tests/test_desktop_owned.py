@@ -58,6 +58,50 @@ class DesktopOwnedTests(unittest.TestCase):
             self.assertEqual(result["desktopProcessID"], 123)
             self.assertNotIn("nativeReady", result)
 
+    def test_macos_default_activate_cli_targets_only_the_proved_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            original = home / "ChatGPT.app/Contents/MacOS/ChatGPT"
+            original.parent.mkdir(parents=True)
+            original.touch()
+            platform = MacOSPlatform(home=home, app_override=original)
+            managed = platform.layout(2)
+            clone = platform._profile_runtime_executable(managed)
+            command = ["launch-target", "--target", "default", "--activate", "--json"]
+            for processes, settings, expected_pid, starts in (
+                ({101: original, 202: clone}, {101: ([], None), 202: ([managed.user_data], managed.codex_home)}, 101, False),
+                ({202: clone}, {202: ([], None)}, 202, False),
+                ({202: clone}, {202: ([managed.user_data], managed.codex_home)}, None, True),
+                ({}, {}, None, True),
+                ({101: original, 202: clone}, {101: ([], None), 202: ([], None)}, None, False),
+                ({101: original}, {101: ([], managed.codex_home)}, None, False),
+            ):
+                with self.subTest(processes=processes, settings=settings), patch(
+                    "plura_desktop.cli.current_platform", return_value=platform,
+                ), patch.object(platform, "_desktop_processes", return_value=processes), patch.object(
+                    platform, "_desktop_settings", side_effect=lambda pid, path: settings[pid],
+                ), patch.object(platform, "request_desktop_activation") as activate, patch.object(
+                    platform, "launch_default",
+                ) as launch, patch.object(platform, "show_launch_error") as show_error, redirect_stdout(
+                    io.StringIO(),
+                ) as output, redirect_stderr(io.StringIO()):
+                    result = main(command)
+                    self.assertEqual(result, 0 if expected_pid is not None or starts else 1)
+                    if expected_pid is not None:
+                        activate.assert_called_once_with(processes[expected_pid], expected_pid)
+                        self.assertEqual(json.loads(output.getvalue())["desktopProcessID"], expected_pid)
+                    else:
+                        activate.assert_not_called()
+                    if starts:
+                        launch.assert_called_once_with(original.resolve())
+                    else:
+                        launch.assert_not_called()
+                    show_error.assert_not_called()
+            for adapter in (LinuxPlatform, WindowsPlatform):
+                with patch("plura_desktop.cli.current_platform", return_value=adapter(home=home)), redirect_stderr(io.StringIO()):
+                    self.assertEqual(main(command), 1)
+                    self.assertEqual(main(["install-default-shortcut"]), 1)
+
     def test_only_the_interactive_mac_shortcut_reports_the_correct_profile_error(self):
         with tempfile.TemporaryDirectory() as directory:
             platform = MacOSPlatform(home=Path(directory))

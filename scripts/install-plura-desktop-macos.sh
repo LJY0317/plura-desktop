@@ -641,6 +641,10 @@ for manifest in "\$META"/profile-*-install-manifest.json; do
   profiles="\$profiles \$index"
 done
 
+if [ -e "\$META/default-shortcut.json" ] || [ -L "\$META/default-shortcut.json" ]; then
+  "\$CLI" uninstall-default-shortcut || exit 1
+fi
+
 if [ -n "\$profiles" ]; then
   echo "The following managed profiles will be removed, including their isolated login/conversation state:"
   for index in \$profiles; do
@@ -658,6 +662,10 @@ else
   printf "Type REMOVE to uninstall the Plura Desktop CLI: "
   read answer
   [ "\$answer" = "REMOVE" ] || { echo "Cancelled."; exit 0; }
+fi
+
+if [ -e "\$META/default-shortcut.json" ] || [ -L "\$META/default-shortcut.json" ]; then
+  "\$CLI" uninstall-default-shortcut --yes || exit 1
 fi
 
 rm -rf "\$DIST" "\$BIN"
@@ -699,6 +707,9 @@ recover_guided_install || fail "Could not clear the completed Plura installation
 
 cli="$bin_dir/plura-desktop"
 result_message="Plura Desktop CLI runtime is ready."
+if [ -e "$meta/default-shortcut.json" ] || [ -L "$meta/default-shortcut.json" ]; then
+  "$cli" refresh-default-shortcut || fail "CLI updated, but the optional default shortcut refresh failed."
+fi
 if [ "$cli_only" -eq 0 ]; then
   manifests_found=0
   for manifest in "$meta"/profile-*-install-manifest.json; do

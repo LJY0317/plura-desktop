@@ -265,7 +265,14 @@ esac
     @staticmethod
     def runtime_archive(home: Path) -> Path:
         source = home / "standalone.c"
-        source.write_text('#include <stdio.h>\nint main(void) { puts("Plura Desktop 0.1.0"); return 0; }\n', encoding="utf-8")
+        source.write_text(
+            '#include <stdio.h>\n#include <string.h>\n'
+            'int main(int argc, char **argv) { '
+            'if (argc > 1 && strstr(argv[1], "-default-shortcut")) { '
+            'for (int i=1; i<argc; i++) printf("%s%s", i==1 ? "" : " ", argv[i]); puts(""); '
+            '} else puts("Plura Desktop 0.1.0"); return 0; }\n',
+            encoding="utf-8",
+        )
         executable = home / "plura-desktop-standalone"
         subprocess.run(["xcrun", "clang", str(source), "-o", str(executable)], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(executable)], check=True)
@@ -295,6 +302,40 @@ esac
             subprocess.run(["/bin/sh", str(uninstall)], input="REMOVE\n", env=env, capture_output=True, text=True, check=True)
             self.assertFalse(runtime.exists())
             self.assertEqual(user_data.read_text(), "user data")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS installer integration test")
+    def test_guided_default_shortcut_hooks_require_opt_in_record(self):
+        with tempfile.TemporaryDirectory(prefix="plura-release-shortcut-", dir=ROOT) as root:
+            home = Path(root)
+            archive = self.runtime_archive(home)
+            env = {**os.environ, "HOME": str(home)}
+            arguments = ["/bin/sh", str(TEMPLATE), "--standalone", str(archive),
+                         "--standalone-sha256", hashlib.sha256(archive.read_bytes()).hexdigest(),
+                         "--version", "0.1.0", "--cli-only"]
+            shortcut = home / "Applications/ChatGPT Profile 1.app"
+            shortcut.mkdir(parents=True)
+            (shortcut / "foreign").write_text("preserve")
+            result = subprocess.run(arguments, env=env, capture_output=True, text=True, check=True)
+            self.assertNotIn("refresh-default-shortcut", result.stdout)
+            self.assertEqual((shortcut / "foreign").read_text(), "preserve")
+            meta = home / "Library/Application Support/PluraDesktop"
+            record = meta / "default-shortcut.json"
+            self.assertFalse(record.exists())
+            # The fake CLI only echoes lifecycle calls; actual path/identity checks
+            # are exercised in the adapter tests.
+            record.write_text("{}")
+            result = subprocess.run(arguments, env=env, capture_output=True, text=True, check=True)
+            self.assertIn("refresh-default-shortcut", result.stdout)
+            uninstall = home / "Applications/Plura Desktop Tools/Uninstall Plura Desktop.command"
+            result = subprocess.run(["/bin/sh", str(uninstall)], input="CANCEL\n", env=env,
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("uninstall-default-shortcut", result.stdout)
+            self.assertNotIn("uninstall-default-shortcut --yes", result.stdout)
+            self.assertTrue(uninstall.exists())
+            result = subprocess.run(["/bin/sh", str(uninstall)], input="REMOVE\n", env=env,
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("uninstall-default-shortcut --yes", result.stdout)
+            self.assertEqual((shortcut / "foreign").read_text(), "preserve")
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS installer integration test")
     def test_guided_install_recovers_after_kill_at_runtime_and_record_boundaries(self):

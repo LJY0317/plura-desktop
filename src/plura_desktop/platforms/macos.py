@@ -15,7 +15,8 @@ import subprocess
 import sys
 import uuid
 
-from ..domain import DEFAULT_MANAGED_PROFILE_INDEX, ProfileLayout, validate_profile_index
+from ..domain import DEFAULT_MANAGED_PROFILE_INDEX, ManagedPath, ProfileLayout, validate_profile_index
+from ..io import atomic_write_json
 from ..version import __version__
 from .base import DesktopPlatform, DesktopLaunch, ProfileProcessState, STABLE_FROZEN_RUNTIME_ENV
 from .macos_volume import volume_uuid
@@ -23,6 +24,7 @@ from .macos_volume import volume_uuid
 
 DEFAULT_APP_BUNDLE = Path("/Applications/ChatGPT.app")
 DEFAULT_EXECUTABLE = DEFAULT_APP_BUNDLE / "Contents/MacOS/ChatGPT"
+DEFAULT_SHORTCUT_IDENTIFIER = "local.plura-desktop.default-shortcut"
 TOOL_LIFECYCLE_DIAGNOSTIC_RUST_LOG = (
     "info,"
     "codex_mcp::connection_manager::tool_catalog=trace,"
@@ -329,8 +331,8 @@ class MacOSPlatform(DesktopPlatform):
         shutil.rmtree(path)
 
     @staticmethod
-    def _selector_update_stage(layout: ProfileLayout) -> Path:
-        return layout.selector / ".plura-update"
+    def _selector_update_stage(selector: Path) -> Path:
+        return selector / ".plura-update"
 
     def prepare_profile_runtime(
         self,
@@ -349,7 +351,7 @@ class MacOSPlatform(DesktopPlatform):
 
         temporary_root = runtime_root.with_name(f".{runtime_root.name}.next")
         self._clear_update_stage(temporary_root)
-        self._clear_update_stage(self._selector_update_stage(layout))
+        self._clear_update_stage(self._selector_update_stage(layout.selector))
         if self._runtime_matches(layout, executable, source_fingerprint):
             return self._profile_runtime_executable(layout)
         if runtime_root.exists():
@@ -469,6 +471,99 @@ class MacOSPlatform(DesktopPlatform):
         *,
         runtime_executable: Path | None = None,
     ) -> None:
+        self._write_selector_bundle(
+            layout.selector, layout.identifier, layout.display_name,
+            f"launch-target --target {layout.identifier} --profile {layout.index} --activate",
+            entrypoint, package_dir, executable, runtime_executable=runtime_executable,
+        )
+
+    def default_shortcut(
+        self, action: str, entrypoint: Path, package_dir: Path, *,
+        runtime_executable: Path | None = None, yes: bool = False,
+    ) -> None:
+        """Own only an opt-in launcher, never the default profile or its app."""
+        layout = self.layout(DEFAULT_MANAGED_PROFILE_INDEX)
+        meta = layout.metadata
+        record = meta / "default-shortcut.json"
+        selector = self.home / "Applications/ChatGPT Profile 1.app"
+        if action not in {"install", "refresh", "uninstall"}:
+            raise ValueError("Unknown default shortcut action")
+        if action != "uninstall" and runtime_executable is None:
+            # A copied managed runtime can disappear with its last managed profile.
+            # Keep the independent shortcut bound to the actual CLI installation.
+            package = package_dir.resolve()
+            if (package.is_relative_to((meta / "control-runtime").resolve())
+                    or (package.is_relative_to((self.home / "Applications").resolve())
+                        and any(parent.suffix == ".app" for parent in package.parents))):
+                raise RuntimeError("Use the installed or source Plura CLI, not a copied profile helper")
+        self.assert_safe_ancestry(meta)
+        self.assert_safe_ancestry(selector)
+        if action == "install":
+            if selector.exists() or self._is_linklike(selector) or record.exists() or self._is_linklike(record):
+                raise RuntimeError("Default shortcut or ownership record already exists; preserving it")
+            meta.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with self.update_guard(layout):
+            if action == "install":
+                if record.exists() or self._is_linklike(record):
+                    raise RuntimeError("Default shortcut ownership record already exists; preserving it")
+                executable = self.resolve_executable()
+                selector.parent.mkdir(parents=True, exist_ok=True)
+                self.assert_safe_ancestry(selector)
+                selector.mkdir(mode=0o700)
+                identity = self.identity(selector)
+                atomic_write_json(record, {
+                    "id": DEFAULT_SHORTCUT_IDENTIFIER,
+                    "meta_identity": self.identity(meta),
+                    "selector_identity": identity,
+                })
+            else:
+                if self._is_linklike(record) or not record.is_file() or not self.is_owned(record):
+                    raise RuntimeError("Default shortcut ownership record missing or unsafe; preserving existing paths")
+                try:
+                    ownership = json.loads(record.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as error:
+                    raise RuntimeError("Default shortcut ownership record is unreadable") from error
+                if (not isinstance(ownership, dict)
+                        or set(ownership) != {"id", "meta_identity", "selector_identity"}
+                        or ownership["id"] != DEFAULT_SHORTCUT_IDENTIFIER
+                        or ownership["meta_identity"] != self.identity(meta)
+                        or not self.valid_identity(ownership["selector_identity"])):
+                    raise RuntimeError("Default shortcut ownership record is invalid")
+                identity = ownership["selector_identity"]
+                if self._is_linklike(selector) or (selector.exists() and (
+                    not selector.is_dir() or not self.is_owned(selector) or self.identity(selector) != identity
+                )):
+                    raise RuntimeError("Default shortcut was replaced; preserving it")
+                if action == "uninstall":
+                    if selector.exists():
+                        self.ensure_no_mounts(selector)
+                    print(f"Remove only the default shortcut and its ownership record:\n{selector}\n{record}")
+                    if not yes:
+                        print("Dry run only. Re-run uninstall-default-shortcut with --yes to apply.")
+                        return
+                    if selector.exists():
+                        self.remove_managed(ManagedPath("default-shortcut", selector, "directory"))
+                    record.unlink()
+                    try:
+                        meta.rmdir()
+                    except OSError:
+                        pass
+                    return
+                if not selector.is_dir():
+                    raise RuntimeError("Default shortcut is missing; remove its record before reinstalling")
+                executable = self.resolve_executable()
+            self._write_selector_bundle(
+                selector, DEFAULT_SHORTCUT_IDENTIFIER, "ChatGPT Profile 1",
+                "launch-target --target default --activate", entrypoint, package_dir, executable,
+                runtime_executable=runtime_executable, embed_package=False,
+            )
+            print(f"Ready: {selector}")
+
+    def _write_selector_bundle(
+        self, selector: Path, identifier: str, display_name: str, arguments: str,
+        entrypoint: Path, package_dir: Path, executable: Path, *,
+        runtime_executable: Path | None = None, embed_package: bool = True,
+    ) -> None:
         contents = executable.parents[1]
         info_path = contents / "Info.plist"
         try:
@@ -485,15 +580,15 @@ class MacOSPlatform(DesktopPlatform):
         if not icon.is_file():
             raise RuntimeError(f"Official ChatGPT icon missing: {icon}")
 
-        self.assert_safe_ancestry(layout.selector)
+        self.assert_safe_ancestry(selector)
         if (
-            self._is_linklike(layout.selector)
-            or not layout.selector.is_dir()
-            or not self.is_owned(layout.selector)
+            self._is_linklike(selector)
+            or not selector.is_dir()
+            or not self.is_owned(selector)
         ):
-            raise RuntimeError(f"Managed selector is unsafe or replaced: {layout.selector}")
-        self.ensure_no_mounts(layout.selector)
-        live_contents = layout.selector / "Contents"
+            raise RuntimeError(f"Managed selector is unsafe or replaced: {selector}")
+        self.ensure_no_mounts(selector)
+        live_contents = selector / "Contents"
         if live_contents.exists():
             if (
                 self._is_linklike(live_contents)
@@ -503,7 +598,7 @@ class MacOSPlatform(DesktopPlatform):
                 raise RuntimeError(f"Managed selector Contents is unsafe or replaced: {live_contents}")
             self.ensure_no_mounts(live_contents)
 
-        staging_root = self._selector_update_stage(layout)
+        staging_root = self._selector_update_stage(selector)
         self._clear_update_stage(staging_root)
         staging_root.mkdir(mode=0o700)
         staging_contents = staging_root / "Contents"
@@ -512,7 +607,7 @@ class MacOSPlatform(DesktopPlatform):
             macos = staging_contents / "MacOS"
             resources.mkdir(parents=True)
             macos.mkdir()
-            if runtime_executable is None:
+            if runtime_executable is None and embed_package:
                 # Build the replacement before touching the live bundle. In source/package mode
                 # these inputs can themselves live inside the current selector, so deleting the
                 # current Contents first makes a self-refresh destroy its own copy source.
@@ -523,10 +618,14 @@ class MacOSPlatform(DesktopPlatform):
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                 )
             shutil.copy2(icon, resources / "icon.icns")
-            arguments = f"launch-target --target {layout.identifier} --profile {layout.index} --activate"
             if runtime_executable is None:
-                command = f'{shlex.quote(sys.executable)} "$(dirname "$0")/../Resources/plura_desktop_cli.py"'
-                launch = f'exec {command} {arguments}'
+                if embed_package:
+                    command = f'{shlex.quote(sys.executable)} "$(dirname "$0")/../Resources/plura_desktop_cli.py"'
+                    launch = f'exec {command} {arguments}'
+                else:
+                    # Use the existing installed/source package, not another copied runtime.
+                    launch = (f'cd {shlex.quote(str(package_dir.parent))}\n'
+                              f'exec {shlex.quote(sys.executable)} -m plura_desktop {arguments}')
             else:
                 if not runtime_executable.is_file():
                     raise RuntimeError(f"Standalone Plura runtime executable is missing: {runtime_executable}")
@@ -545,9 +644,9 @@ class MacOSPlatform(DesktopPlatform):
             launcher_path.write_text(launcher, encoding="utf-8")
             launcher_path.chmod(0o755)
             info = {
-                "CFBundleIdentifier": layout.identifier,
-                "CFBundleDisplayName": layout.display_name,
-                "CFBundleName": layout.display_name,
+                "CFBundleIdentifier": identifier,
+                "CFBundleDisplayName": display_name,
+                "CFBundleName": display_name,
                 "CFBundleExecutable": "launcher",
                 "CFBundleIconFile": "icon.icns",
                 "CFBundlePackageType": "APPL",
@@ -837,17 +936,18 @@ class MacOSPlatform(DesktopPlatform):
         return DesktopLaunch(tuple(command), env, self.home)
 
 
-    def show_launch_error(self, layout: ProfileLayout, error: Exception) -> None:
+    def show_launch_error(self, layout: ProfileLayout | None, error: Exception) -> None:
+        name = layout.display_name if layout else "ChatGPT Profile 1"
         detail = " ".join(str(error).split())[:240]
         message = (
-            f"{layout.display_name}을 시작하지 못했습니다.\n\n"
-            "설치 상태를 status 명령으로 확인하고 selector/runtime 갱신이 필요하면 "
-            "refresh 명령을 실행하세요.\n\n"
-            "오류: " + detail
+            f"{name}을 시작하지 못했습니다.\n\n"
+            + ("설치 상태를 status 명령으로 확인하고 selector/runtime 갱신이 필요하면 "
+               "refresh 명령을 실행하세요.\n\n" if layout else "기본 프로필 실행 상태를 확인하세요.\n\n")
+            + "오류: " + detail
         )
         script = (
             "on run argv\n"
-            f'display alert "{layout.display_name} 실행 실패" message (item 1 of argv) '
+            f'display alert "{name} 실행 실패" message (item 1 of argv) '
             'as critical buttons {"확인"} default button "확인"\n'
             "end run"
         )

@@ -73,6 +73,12 @@ class DesktopPlatform(ABC):
     ) -> None:
         raise NotImplementedError
 
+    def default_shortcut(
+        self, action: str, entrypoint: Path, package_dir: Path, *,
+        runtime_executable: Path | None = None, yes: bool = False,
+    ) -> None:
+        raise RuntimeError("The optional default shortcut is supported only on macOS")
+
     @abstractmethod
     def running(self, layout: ProfileLayout) -> list[int]:
         raise NotImplementedError
@@ -164,8 +170,8 @@ class DesktopPlatform(ABC):
         return self.home / ".codex"
 
 
-    def show_launch_error(self, layout: ProfileLayout, error: Exception) -> None:
-        print(f"{layout.display_name} launch failed: {error}", file=os.sys.stderr)
+    def show_launch_error(self, layout: ProfileLayout | None, error: Exception) -> None:
+        print(f"{layout.display_name if layout else 'ChatGPT'} launch failed: {error}", file=os.sys.stderr)
 
     def selector_entry(self, layout: ProfileLayout) -> ManagedPath:
         return next(entry for entry in layout.managed if entry.role == "selector")

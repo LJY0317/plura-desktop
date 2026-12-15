@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from .domain import DEFAULT_MANAGED_PROFILE_INDEX
-from .manager import Profile, launch_target, public_targets, quit_target, target_session
+from .manager import Profile, default_shortcut, launch_target, public_targets, quit_target, target_session
 from .platforms import current_platform
 from .version import __version__
 
@@ -15,6 +15,7 @@ PUBLIC_COMMANDS = (
     "install", "launch", "status", "refresh", "uninstall", "targets",
     "launch-target", "quit-target", "target-session",
     "diagnostics-on", "diagnostics-off", "diagnostics-status",
+    "install-default-shortcut", "refresh-default-shortcut", "uninstall-default-shortcut",
 )
 
 
@@ -39,13 +40,22 @@ def main(argv: list[str] | None = None) -> int:
         os.umask(0o077)
     args = build_parser().parse_args(argv)
     launch_error_layout = None
+    default_activation = False
     try:
         platform = current_platform(app_override=args.app)
         if args.activate:
-            layout = platform.layout(args.profile)
-            if platform.platform_id != "macos" or args.command != "launch-target" or args.target != layout.identifier:
-                raise ValueError("--activate requires a matching macOS managed profile and target")
-            launch_error_layout = layout
+            if platform.platform_id != "macos" or args.command != "launch-target":
+                raise ValueError("--activate requires a macOS launch-target")
+            if args.target == "default":
+                default_activation = not args.json
+            else:
+                layout = platform.layout(args.profile)
+                if args.target != layout.identifier:
+                    raise ValueError("--activate requires a matching macOS managed profile and target")
+                launch_error_layout = layout
+        if args.command in {"install-default-shortcut", "refresh-default-shortcut", "uninstall-default-shortcut"}:
+            default_shortcut(platform, args.command.removesuffix("-default-shortcut"), yes=args.yes)
+            return 0
         if args.command == "targets":
             value = public_targets(platform)
             if args.json:
@@ -84,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             getattr(profile, args.command)()
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         print("Error:", error, file=sys.stderr)
-        if launch_error_layout is not None:
+        if launch_error_layout is not None or default_activation:
             try:
                 platform.show_launch_error(launch_error_layout, error)
             except Exception:

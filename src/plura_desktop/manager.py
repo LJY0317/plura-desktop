@@ -57,6 +57,14 @@ def _frozen_runtime_executable() -> Path | None:
     return executable
 
 
+def default_shortcut(platform: DesktopPlatform, action: str, *, yes: bool = False) -> None:
+    platform.default_shortcut(
+        action, ENTRYPOINT_SOURCE, PACKAGE_DIR,
+        runtime_executable=None if action == "uninstall" else _frozen_runtime_executable(),
+        yes=yes,
+    )
+
+
 class Profile:
     """Platform-neutral managed profile lifecycle.
 

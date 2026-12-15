@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, str(SRC))
 
 from plura_desktop.domain import MANIFEST_SCHEMA
-from plura_desktop.manager import Profile, STABLE_FROZEN_RUNTIME_ENV, _frozen_runtime_executable, _target, launch_target, public_targets, quit_target, target_session
+from plura_desktop.manager import Profile, STABLE_FROZEN_RUNTIME_ENV, _frozen_runtime_executable, _target, default_shortcut, launch_target, public_targets, quit_target, target_session
 from plura_desktop.platforms.base import DesktopPlatform, ProfileProcessState
 from plura_desktop.platforms.linux import LinuxPlatform
 from plura_desktop.platforms.macos import MacOSPlatform
@@ -697,6 +697,129 @@ class PlatformContractTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unsupported install manifest schema"):
             profile.load()
 
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS adapter integration test")
+    def test_macos_optional_default_shortcut_lifecycle_preserves_all_profile_data(self):
+        original = self.home / "Official ChatGPT.app/Contents/MacOS/ChatGPT"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"official fixture")
+        resources = original.parents[1] / "Resources"
+        resources.mkdir()
+        icon = resources / "electron.icns"
+        icon.write_bytes(b"original icon")
+        (resources / "app.asar").write_bytes(b"asar")
+        info = original.parents[1] / "Info.plist"
+        info.write_bytes(plistlib.dumps({"CFBundleIconFile": "electron.icns"}))
+        platform = MacOSPlatform(home=self.home, app_override=original)
+        profile = Profile(index=2, platform=platform)
+        shortcut = self.home / "Applications/ChatGPT Profile 1.app"
+        record = profile.meta / "default-shortcut.json"
+        protected = [original, info, icon, platform.default_codex_home() / "keep",
+                     platform.default_user_data() / "keep"]
+        for path in protected[3:]:
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"default data")
+        with patch.object(platform, "_desktop_processes", return_value={}):
+            profile.install()
+        self.assertFalse(shortcut.exists())
+        self.assertFalse(record.exists())
+        for folder in (profile.codex, profile.data):
+            keep = folder / "keep"
+            keep.write_bytes(b"managed data")
+            protected.append(keep)
+        protected.extend([profile.manifest, profile.wrapper / "Contents/MacOS/launcher"])
+        before = {path: path.read_bytes() for path in protected}
+        with patch("plura_desktop.manager._frozen_runtime_executable", return_value=None):
+            default_shortcut(platform, "install")
+        identity = platform.identity(shortcut)
+        receipt = record.read_bytes()
+        launcher = shortcut / "Contents/MacOS/launcher"
+        self.assertIn("launch-target --target default --activate", launcher.read_text())
+        self.assertIn("-m plura_desktop", launcher.read_text())
+        shortcut_info = plistlib.loads((shortcut / "Contents/Info.plist").read_bytes())
+        self.assertTrue(shortcut_info["LSUIElement"])
+        self.assertNotEqual(shortcut_info["CFBundleIdentifier"], profile.identifier)
+        self.assertEqual([p.name for p in (shortcut / "Contents/Resources").iterdir()], ["icon.icns"])
+        self.assertFalse((profile.meta / "profile-1-install-manifest.json").exists())
+        self.assertFalse((profile.meta / "runtime-apps/profile-1").exists())
+        self.assertFalse((self.home / ".codex-profile1").exists())
+        with self.assertRaisesRegex(RuntimeError, "already exists"):
+            default_shortcut(platform, "install")
+        frozen = self.home / "stable plura-desktop"
+        frozen.write_bytes(b"fixture runtime")
+        with patch("plura_desktop.manager._frozen_runtime_executable", return_value=frozen):
+            default_shortcut(platform, "refresh")
+        self.assertEqual(platform.identity(shortcut), identity)
+        self.assertEqual(record.read_bytes(), receipt)
+        self.assertIn(str(frozen), launcher.read_text())
+        self.assertIn(STABLE_FROZEN_RUNTIME_ENV, launcher.read_text())
+        self.assertEqual([p.name for p in (shortcut / "Contents/Resources").iterdir()], ["icon.icns"])
+        old_launcher = launcher.read_bytes()
+        with patch("plura_desktop.platforms.macos.shutil.copy2", side_effect=OSError("fixture failure")):
+            with self.assertRaisesRegex(OSError, "fixture failure"):
+                default_shortcut(platform, "refresh")
+        self.assertEqual(launcher.read_bytes(), old_launcher)
+        default_shortcut(platform, "uninstall")
+        self.assertTrue(shortcut.is_dir())
+        self.assertTrue(record.is_file())
+        default_shortcut(platform, "uninstall", yes=True)
+        self.assertFalse(shortcut.exists())
+        self.assertFalse(record.exists())
+        self.assertEqual({path: path.read_bytes() for path in protected}, before)
+        # Removing the last managed profile must not strand the independent shortcut.
+        default_shortcut(platform, "install")
+        with patch.object(platform, "_desktop_processes", return_value={}):
+            profile.uninstall(yes=True)
+        self.assertTrue(shortcut.is_dir())
+        self.assertTrue(record.is_file())
+        self.assertFalse((profile.meta / "control-runtime").exists())
+        default_shortcut(platform, "refresh")
+        default_shortcut(platform, "uninstall", yes=True)
+        self.assertFalse(profile.meta.exists())
+        self.assertEqual({path: path.read_bytes() for path in protected[:5]},
+                         {path: before[path] for path in protected[:5]})
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS adapter integration test")
+    def test_macos_optional_default_shortcut_refuses_foreign_and_replaced_paths(self):
+        original = self.home / "Official ChatGPT.app/Contents/MacOS/ChatGPT"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"fixture")
+        icon = original.parents[1] / "Resources/electron.icns"
+        icon.parent.mkdir()
+        icon.write_bytes(b"icon")
+        (original.parents[1] / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIconFile": "electron.icns"}))
+        platform = MacOSPlatform(home=self.home, app_override=original)
+        shortcut = self.home / "Applications/ChatGPT Profile 1.app"
+        shortcut.parent.mkdir()
+        shortcut.symlink_to(original.parents[2], target_is_directory=True)
+        with self.assertRaises(RuntimeError):
+            default_shortcut(platform, "install")
+        self.assertTrue(shortcut.is_symlink())
+        shortcut.unlink()
+        shortcut.mkdir()
+        foreign = shortcut / "keep"
+        foreign.write_bytes(b"foreign app")
+        with self.assertRaisesRegex(RuntimeError, "already exists"):
+            default_shortcut(platform, "install")
+        self.assertEqual(foreign.read_bytes(), b"foreign app")
+        foreign.unlink()
+        shortcut.rmdir()
+        default_shortcut(platform, "install")
+        preserved = shortcut.with_name("preserved.app")
+        shortcut.rename(preserved)
+        shortcut.mkdir()
+        foreign.write_bytes(b"replacement")
+        for action in ("refresh", "uninstall"):
+            with self.assertRaisesRegex(RuntimeError, "replaced"):
+                default_shortcut(platform, action, yes=True)
+        self.assertEqual(foreign.read_bytes(), b"replacement")
+        self.assertTrue(preserved.is_dir())
+        foreign.unlink()
+        shortcut.rmdir()
+        preserved.rename(shortcut)
+        default_shortcut(platform, "uninstall", yes=True)
+        self.assertFalse(shortcut.exists())
+        self.assertFalse(platform.layout(2).metadata.exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS adapter integration test")
     def test_macos_selector_self_refresh_stages_before_replacing_its_runtime_source(self):
