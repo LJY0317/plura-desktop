@@ -19,7 +19,7 @@ Plura Desktop is the independent multi-profile runtime for ChatGPT Desktop in th
 - Unknown OS/app behavior should be marked unverified and fail clearly rather than be inferred from another OS.
 - Selector/runtime refresh may run while a profile is active because it does not mutate the authoritative running process or profile-state directories. Destructive state removal must still refuse a running profile.
 
-Plura Mobile, menu-bar controllers, Tela, and other downstream tools are consumers of the versioned target/session contract. Plura Desktop must remain independently usable and must not absorb downstream UI, transport, credential, or lifecycle ownership.
+Menu-bar controllers, Tela, and other downstream tools are consumers of the versioned target/session contract. Plura Desktop must remain independently usable and must not absorb downstream UI, transport, credential, or lifecycle ownership.
 
 ## Development
 
