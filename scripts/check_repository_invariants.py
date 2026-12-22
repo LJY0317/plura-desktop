@@ -25,7 +25,6 @@ RETIRED_PATHS = (
 LOCAL_ONLY_PATHS = {
     "AGENTS.md",
     "STATE.md",
-    "MILESTONES.md",
 }
 FORBIDDEN_TRACKED_SUFFIXES = {
     ".dmg",

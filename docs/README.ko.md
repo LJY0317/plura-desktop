@@ -55,9 +55,7 @@ plura-desktop install --profile 2
 open "$HOME/Applications/ChatGPT Profile 2.app"
 ```
 
-formula는 immutable Plura Desktop GitHub Release의 현재 Mac 아키텍처용 standalone runtime을 받고 Homebrew가 SHA-256을 검증합니다. 공개 tap은 최신 immutable release를 검증된 release metadata/attestation으로 렌더링한 뒤 Apple Silicon과 Intel macOS runner에서 모두 install/test를 통과한 경우에만 갱신됩니다. Plura는 selector/control helper에 versioned Cellar 경로가 아니라 Homebrew의 안정된 `opt` runtime 경로를 기록하므로 formula upgrade 후 selector가 옛 keg 경로에 묶이지 않습니다.
-
-이 무료 Homebrew 경로는 **Apple Developer ID 서명/notarization을 대신하지 않습니다.** suffix 없는 notarized DMG가 준비되기 전까지 사용할 수 있는 지원 CLI/runtime 배포 경로입니다.
+formula는 immutable GitHub Release에서 현재 Mac용 runtime을 받고 Homebrew가 SHA-256을 검증합니다. **Apple Developer ID 서명이나 notarization은 아닙니다.** formula 갱신·시험 방식은 [RELEASING.md](RELEASING.md#free-homebrew-distribution)에 있습니다.
 
 ### Source/package 설치 (Python 3.10+)
 
@@ -87,17 +85,7 @@ release wheel이 있다면 `pipx`로 격리 설치할 수도 있습니다.
 pipx install ./plura_desktop-VERSION-py3-none-any.whl
 ```
 
-release 파일에는 GitHub artifact attestation도 붙습니다. GitHub CLI가 있다면 내려받은 wheel 등 release asset이 실제로 이 공개 저장소의 GitHub Actions에서 생성된 정확한 바이트인지 확인할 수 있습니다.
-
-```sh
-gh attestation verify plura_desktop-VERSION-py3-none-any.whl --repo LJY0317/plura-desktop
-```
-
-이 provenance 검증은 무료이며 Apple Developer 서명과 독립적입니다. 따라서 unsigned macOS DMG를 notarized 일반 사용자용 DMG와 동등하게 만드는 것은 아닙니다.
-
-현재 공개 release는 새 저장소 lineage의 `v0.1.13`부터 GitHub repository-native **immutable release**를 사용합니다. publish 이후 GitHub가 release asset과 연결 tag를 잠급니다. 각 release의 `RELEASE-METADATA.json`에는 그 고정 asset set을 만든 source tag/commit과 workflow run이 기록됩니다. SHA-256 + immutable-release + workflow attestation 전체 검증 절차는 [VERIFY_RELEASE.md](VERIFY_RELEASE.md)를 참고합니다.
-
-source checkout에서는 현재 immutable release를 `python3 scripts/verify-release.py vVERSION` 한 줄로도 전체 검증할 수 있습니다. 이 helper는 GitHub native release verification, 전체 SHA-256, metadata source binding, checksummed asset의 GitHub Actions attestation을 함께 확인하며, 개별 수동 검증 절차는 위 문서에 독립적으로 계속 남겨둡니다.
+`v0.1.13`부터 release는 immutable이며 GitHub attestation이 붙습니다. `python3 scripts/verify-release.py vVERSION`이나 [수동 절차](VERIFY_RELEASE.md)로 내려받은 파일을 확인할 수 있습니다. 이 확인이 unsigned DMG를 notarized DMG와 같게 만들지는 않습니다.
 
 설치된 CLI를 확인합니다.
 
@@ -180,6 +168,8 @@ plura-desktop uninstall --profile 2
 plura-desktop uninstall --profile 2 --yes
 ```
 
+제거 도구는 프로필 프로세스를 강제 종료하지 않습니다. 그 프로필의 기록에 있는 경로만 지우며, 경로가 바뀌었거나 링크이거나 기록과 다르면 멈춥니다.
+
 모든 managed profile을 제거한 뒤 CLI 패키지까지 없애려면 처음 설치에 사용한 package manager로 제거합니다. 예: `pipx uninstall plura-desktop` 또는 `python -m pip uninstall plura-desktop`. 공식 ChatGPT 앱/default profile은 제거 대상이 아닙니다.
 
 Homebrew에서는 managed profile을 먼저 모두 제거한 뒤:
@@ -198,14 +188,6 @@ brew uninstall plura-desktop
 공식 앱이 Native 실행·도구·엔진 수명을 소유합니다. Plura는 profile identity, manifest, 격리된 상태 경로와 selector의 설치·갱신·제거를 소유합니다. 원본 앱과 계정 데이터는 변경하지 않습니다.
 
 별도 Native 엔진, 중계, supervisor, 상주 감시를 시작하지 않습니다. 이미 실행 중인 프로필은 재사용하고, 정상 종료는 공식 앱에 맡깁니다.
-
-## 제품 원칙
-
-- **Mainstream-first:** 공식 ChatGPT Desktop + 일반 managed profile 흐름을 기본 경로로 두고 특수 launcher/진단/downstream client는 optional adapter/contract로 격리합니다.
-- **Change-resilient:** OpenAI 소유의 모델/tool 이름, UI/DOM, 실행 파일 위치, incidental schema를 제품 전체의 고정 가정으로 두지 않습니다. runtime discovery, capability detection, versioned contract와 platform adapter를 우선합니다.
-- **Easy in, easy out:** 설치·refresh·제거는 대칭적인 ownership lifecycle입니다. 제품이 만든 상태는 `PluraDesktop` namespace에 귀속되며 공식 ChatGPT 앱이나 소유권이 불명확한 데이터는 삭제하지 않습니다.
-- **Consistent naming:** 제품명은 **Plura Desktop**이고 ChatGPT/Codex는 integration 설명입니다. 제품/CLI/source/metadata namespace는 canonical Plura 이름만 사용합니다.
-- **Multi-OS / efficient diagnostics:** macOS·Windows·Linux를 공통 architecture 대상으로 두고 OS 차이는 adapter에 격리합니다. polling/background sampler를 피하고 CPU·배터리·I/O·로그 비용을 제한하며, 진단은 구조화·bounded·privacy-safe하게 필요할 때만 수집합니다.
 
 ## 플랫폼별 managed 경로
 
@@ -249,8 +231,6 @@ plura-desktop status --profile 2
 
 Windows/Linux에서 실행 파일을 자동 탐색할 수 없으면 `--app PATH` 또는 `CHATGPT_EXECUTABLE`을 사용합니다.
 
-처음 Profile 2를 설정할 때는 `status --profile 2`로 미설치 상태를 확인하고, `install --profile 2` → `launch --profile 2` 순서로 실행한 뒤 새 Profile 2 창에서 정상 로그인합니다. 기존 profile DB나 cookie를 복사하지 않습니다. 이후에는 필요할 때 `status`/진단을 사용하고, package 갱신 후 `refresh`, 제거 시에는 먼저 dry-run `uninstall`을 검토한 뒤 `--yes`를 적용합니다.
-
 ## 외부용 target contract v2
 
 공식 앱이 Native 엔진·도구·종료를 소유합니다. Plura는 프로필 격리와 앱 실행만 담당하며 별도 엔진·중계·감시 프로세스를 시작하지 않습니다.
@@ -292,18 +272,7 @@ plura-desktop-diagnose --profile 2 --minutes 60 --json
 plura-desktop-diagnose --profile 2 --minutes 60 --json --write-artifact
 ```
 
-## 제거
-
-managed profile을 먼저 정상 종료합니다.
-
-```sh
-plura-desktop uninstall --profile 2
-plura-desktop uninstall --profile 2 --yes
-```
-
-
 ## 격리 범위
-
 
 공식 ChatGPT 앱/실행 파일은 항상 read-only 입력입니다. macOS에서만 managed profile을 위해 바이트 동일성·기존 코드서명을 검증한 APFS copy-on-write runtime clone을 만들며, 원본 앱 자체는 수정·재서명·교체하지 않습니다.
 

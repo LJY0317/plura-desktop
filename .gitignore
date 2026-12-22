@@ -54,5 +54,4 @@ install-manifest.json
 # Local project notes and test scratch directories
 AGENTS.md
 STATE.md
-MILESTONES.md
 plura-desktop-test-*/

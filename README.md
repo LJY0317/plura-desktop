@@ -82,9 +82,7 @@ plura-desktop install --profile 2
 open "$HOME/Applications/ChatGPT Profile 2.app"
 ```
 
-The formula downloads the architecture-specific standalone runtime from an immutable Plura Desktop GitHub Release and Homebrew verifies its SHA-256. The public tap updates only after it renders the newest immutable release from verified release metadata/attestations and the resulting formula passes install/test on both Apple Silicon and Intel macOS runners. Plura additionally records Homebrew's stable `opt` runtime path in managed selectors/control helpers rather than a versioned Cellar path, so formula upgrades do not strand existing selectors on an old keg.
-
-This free Homebrew path is **not Apple Developer ID signing/notarization**. It is a supported CLI/runtime distribution path while the suffix-free notarized DMG remains a future consumer distribution surface.
+The formula installs the runtime for your Mac from an immutable GitHub Release and Homebrew verifies its SHA-256. This is **not Apple Developer ID signing or notarization**. [How the formula is updated and tested](docs/RELEASING.md#free-homebrew-distribution).
 
 ### Source/package install (Python 3.10+)
 
@@ -114,17 +112,9 @@ If a release wheel is available, `pipx` is also a convenient isolated install su
 pipx install ./plura_desktop-VERSION-py3-none-any.whl
 ```
 
-Release files also carry GitHub artifact attestations. After downloading a wheel or other release asset, users with GitHub CLI can verify that the exact bytes were produced by this repository's GitHub Actions workflow:
-
-```sh
-gh attestation verify plura_desktop-VERSION-py3-none-any.whl --repo LJY0317/plura-desktop
-```
-
-This provenance check is free and independent of Apple Developer signing; it does not make an unsigned macOS DMG equivalent to a notarized consumer DMG.
-
-Current public releases, beginning with the fresh repository line at `v0.1.13`, use GitHub's repository-native **immutable releases**: after publication GitHub locks the release assets and associated tag. Each release also includes `RELEASE-METADATA.json`, which records the immutable source tag/commit and workflow run that produced that fixed asset set. See [docs/VERIFY_RELEASE.md](docs/VERIFY_RELEASE.md) for the complete checksum + immutable-release + workflow-attestation verification procedure.
-
-From a source checkout, current immutable releases can also be verified end to end with `python3 scripts/verify-release.py vVERSION`; the manual commands remain documented independently.
+Releases since `v0.1.13` are immutable and carry GitHub attestations. Check a download with
+`python3 scripts/verify-release.py vVERSION` or follow [the manual steps](docs/VERIFY_RELEASE.md).
+Verification does not make an unsigned DMG equivalent to a notarized one.
 
 Verify the installed command:
 
@@ -207,6 +197,8 @@ Apply only after reviewing it:
 plura-desktop uninstall --profile 2 --yes
 ```
 
+The uninstaller never terminates profile processes. It removes only the paths recorded for that profile and stops if a path was replaced, linked or does not match the record.
+
 After all managed profiles are removed, uninstall the CLI package with the same package manager you used to install it (for example `pipx uninstall plura-desktop` or `python -m pip uninstall plura-desktop`). The official ChatGPT application/default profile are never uninstall targets.
 
 For Homebrew, remove managed profiles first as above, then run:
@@ -228,21 +220,11 @@ The official Desktop owns Native execution, tools and engine lifetime. Plura own
 identity, manifests, isolated state paths, selectors and install/refresh/uninstall operations.
 Platform adapters handle executable discovery, filesystem identity and normal OS app launch.
 All managed launch surfaces use `launch-target`; an existing running app is reused.
+Managed profiles stay open when their launcher shell disconnects.
 
 Plura starts no separate Native engine, model-routing proxy, supervisor or background watcher.
 The original app remains unchanged. Managed macOS runtime clones are disposable, signed copies;
 login and conversation data remain in their isolated profile directories.
-
-## Product principles
-
-- **Mainstream-first within the product's scope** — the normal path is the official ChatGPT Desktop plus generic managed profiles. Special launchers, diagnostic probes, or downstream clients stay behind optional adapters/contracts rather than contaminating the core lifecycle.
-- **Change-resilient** — OpenAI-owned executable locations, model/tool names, DOM/UI details, and incidental protocol fields are not product-wide contracts. Prefer runtime discovery, capability detection, stable public contracts, and platform adapters; isolate unavoidable observations at the boundary.
-- **Fail closed** — ambiguous ownership, replaced paths, unknown process identity, unsupported platform behavior, or unsafe destructive state must stop with a diagnostic rather than guess.
-- **Easy in, easy out** — install, refresh, and uninstall are symmetric ownership lifecycles. Product-created state is attributable to the `PluraDesktop` namespace and removable without touching the official app or unrelated user data.
-- **Consistent naming** — public product/repository terminology uses `Plura Desktop`; ChatGPT/Codex remain integration terms. Steady-state product/CLI/source/metadata identifiers use only the canonical Plura names.
-- **Multi-OS by default** — shared lifecycle/domain logic is portable across macOS, Windows, and Linux; OS integration stays in adapters and unverified real-app behavior is never inferred from CI alone.
-- **Quiet when idle** — long-lived work is event-driven and lifecycle-bound. Avoid polling, periodic wakeups, unbounded logging, and unnecessary disk I/O/CPU/battery cost.
-- **Diagnostics are evidence, not telemetry exhaust** — diagnostics are on-demand or failure-triggered, privacy-safe, structured, bounded, and separated by product/profile/incident so another agent can diagnose without scraping arbitrary user state.
 
 ## Managed layout
 
@@ -299,25 +281,6 @@ plura-desktop --version
 plura-desktop --help
 plura-desktop status --profile 2
 ```
-
-### Install and launch
-
-```sh
-plura-desktop install --profile 2
-plura-desktop launch --profile 2
-```
-
-On Windows/Linux, provide the executable explicitly if discovery is unavailable:
-
-```sh
-plura-desktop install --profile 2 --app /path/to/ChatGPT
-```
-
-The first managed launch starts with empty isolated state. Do not copy authentication files, cookies, profile databases, or conversations between different profiles.
-
-For a first managed profile, the intended lifecycle is: run `status --profile 2` (expect `not-installed`), run `install --profile 2`, run `launch --profile 2`, sign in normally in the new ChatGPT Profile 2 window, quit it normally once, then use `status`, diagnostics as needed, `refresh` after package updates, and `uninstall` first as a dry run before applying `--yes`. No step requires copying an existing ChatGPT/Codex profile database.
-
-Managed profiles stay open when their launcher shell disconnects. Quit the official Desktop normally; it owns and closes its Native engine.
 
 ### Target contract v2
 
@@ -384,22 +347,6 @@ When persistent evidence is explicitly useful, `--write-artifact` stores the sam
 ```sh
 plura-desktop-diagnose --profile 2 --minutes 60 --json --write-artifact
 ```
-
-## Uninstall
-
-Quit the selected managed profile first. Preview:
-
-```sh
-plura-desktop uninstall --profile 2
-```
-
-Apply only after reviewing the exact list:
-
-```sh
-plura-desktop uninstall --profile 2 --yes
-```
-
-The uninstaller never terminates profile processes. It removes only exact manifest-owned profile paths plus fixed product-generated metadata for that profile (for example its derived runtime and bounded diagnostic incidents) after ownership/safety checks. Replaced paths, symlinks/junctions, protected default-profile paths, mounted subtrees, and unexpected diagnostic structures fail closed.
 
 ## Security/isolation boundary
 
